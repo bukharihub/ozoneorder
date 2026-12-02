@@ -6,6 +6,7 @@ import { deleteRow, insertRow, listRows, updateRow } from '@/lib/api'
 import { downloadCsv, parseCsv } from '@/lib/csv'
 import { errorMessage, quantity } from '@/lib/format'
 import { hasPermission } from '@/lib/permissions'
+import { businessModeLabel, businessModeTemplate } from '@/lib/businessModes'
 import { useRows } from '@/lib/useRows'
 import type { Product } from '@/lib/types'
 import { useApp } from '../AppProvider'
@@ -197,13 +198,10 @@ export function Products() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Products / Finished Goods</h1>
-          <p className="text-xs text-slate-500">Registered and unregistered product catalog with live FG stock.</p>
+          <p className="text-xs text-slate-500">Registered and unregistered product catalog with live FG stock. FG template: {businessModeLabel(session.company.business_mode)}.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" onClick={() => downloadCsv('products_template.csv', [
-            ['size_category', 'product_type', 'product_name', 'hs_code', 'diapers_per_bag', 'bags_per_carton', 'opening_stock_ctns', 'per_diaper_rate', 'per_carton_rate'],
-            ['NB', 'UNREGISTERED', 'SAMPLE PRODUCT 50*8', '9619.0090', 50, 8, 100, 11.65, 0],
-          ])}><Download className="h-3.5 w-3.5" /> Template</Button>
+          <Button variant="secondary" onClick={() => { const template = businessModeTemplate(session.company.business_mode); downloadCsv(template.name, template.rows) }}><Download className="h-3.5 w-3.5" /> Template</Button>
           <Button variant="secondary" onClick={exportCsv}><Download className="h-3.5 w-3.5" /> Export</Button>
           <Button variant="secondary" onClick={() => fileRef.current?.click()}><Upload className="h-3.5 w-3.5" /> Import CSV</Button>
           <input

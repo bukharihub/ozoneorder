@@ -40,6 +40,8 @@ export interface SessionCompany {
   is_active: boolean
   is_demo_mode?: boolean
   demo_started_at?: string | null
+  demo_days?: number | null
+  business_mode?: string | null
   owner_contact_info?: string
   max_users?: number | null
   entry_lock_date?: string | null

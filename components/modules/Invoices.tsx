@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from 'react'
 import { Eye, Pencil, Plus, Printer, Trash2 } from 'lucide-react'
-import { callRpc, deleteRow, insertRow, listRows, nextVoucher, updateRow } from '@/lib/api'
-import { calculateTotals } from '@/lib/calc'
+import { deleteRow, insertRow, listRows, nextVoucher, updateRow } from '@/lib/api'
+import { amountInWords, calculateTotals } from '@/lib/calc'
 import { errorMessage, money, quantity, todayIso } from '@/lib/format'
 import { balanceDue, deliverableGdnRows, invoiceStatus, paidAmount, receiptsForInvoice } from '@/lib/pipeline'
 import { useRows } from '@/lib/useRows'
@@ -125,7 +125,7 @@ export function Invoices() {
         amount_before_236g: totals.amountBefore236g,
         advance_tax_236g: totals.advanceTax,
         net_invoice_total: totals.netTotal,
-        amount_in_words: `${totals.netTotal}`,
+        amount_in_words: amountInWords(totals.netTotal),
         status: 'INVOICED' as const,
         created_by: session.user.username,
         booked_by_user_id: selectedGdn.booked_by_user_id || null,
@@ -134,11 +134,6 @@ export function Invoices() {
       let saved: LedgerRow
       if (editing) saved = await updateRow<LedgerRow>(tables.ledger, editing.id, payload)
       else saved = await insertRow<LedgerRow>(tables.ledger, { voucher_type: 'SALES_TAX_INVOICE', ...payload })
-
-      const gdnRow = ledger.rows.find((row) => row.voucher_type === 'GDN_GATE_PASS' && row.voucher_no === selectedGdn.voucher_no)
-      if (gdnRow) await updateRow(tables.ledger, gdnRow.id, { status: 'INVOICED' })
-      const order = ledger.rows.find((row) => row.voucher_type === 'SALES_ORDER' && row.voucher_no === selectedGdn.linked_so_no)
-      if (order) await updateRow(tables.ledger, order.id, { status: 'INVOICED' })
 
       setCompleted(saved)
       setNotice(editing ? 'Invoice updated' : 'Sales tax invoice created')
@@ -160,14 +155,6 @@ export function Invoices() {
     if (!window.confirm(`Delete invoice ${row.voucher_no}?`)) return
     try {
       await deleteRow(tables.ledger, row.id)
-      const gdnRow = ledger.rows.find((item) => item.voucher_type === 'GDN_GATE_PASS' && item.voucher_no === row.linked_gdn_no)
-      if (gdnRow) {
-        await updateRow(tables.ledger, gdnRow.id, { status: 'DELIVERED' })
-        await callRpc('sync_sales_order', {
-          p_company_code: session.company.company_code,
-          p_so_no: gdnRow.linked_so_no,
-        })
-      }
       if (completed?.id === row.id) setCompleted(null)
       if (viewing?.id === row.id) setViewing(null)
       bump()

@@ -287,13 +287,14 @@ begin
     raise exception 'Company tables do not exist';
   end if;
 
-  execute format('delete from public.%I', v_ledger);
+  execute format('delete from public.%I where id is not null', v_ledger);
   get diagnostics v_deleted = row_count;
 
   execute format(
     'update public.%I
         set current_stock_ctns = opening_stock_ctns,
-            current_stock_pcs = opening_stock_ctns * greatest(pcs_per_carton, 1)',
+            current_stock_pcs = opening_stock_ctns * greatest(pcs_per_carton, 1)
+      where id is not null',
     v_products
   );
 

@@ -1,3 +1,4 @@
+import type { BusinessMode } from './businessModes'
 import { normalizeLinkedCustomerIds } from './linkedCustomers'
 import { hasPermission } from './permissions'
 import { supabase } from './supabase'
@@ -124,7 +125,7 @@ export const companyTables = (companyCode: string) => {
 }
 
 export const checkCompany = (companyCode: string) =>
-  callRpc<{ exists: boolean; locked: boolean; company_name: string; message: string; logo_url?: string; is_demo_mode?: boolean; demo_started_at?: string | null; owner_contact_info?: string; demo_expired?: boolean }>('check_company', {
+  callRpc<{ exists: boolean; locked: boolean; company_name: string; message: string; logo_url?: string; is_demo_mode?: boolean; demo_started_at?: string | null; demo_days?: number | null; business_mode?: string | null; owner_contact_info?: string; demo_expired?: boolean }>('check_company', {
     p_company_code: companyCode,
   })
 
@@ -161,4 +162,35 @@ export const nextVoucher = (prefix: string, digits = 4) => {
     p_prefix: prefix,
     p_digits: digits,
   })
+}
+
+export interface FactoryResetResult {
+  success: boolean
+  companyCode: string
+  deletedVouchers: number
+  resetCounters: number
+  remainingVouchers: number
+  activeSequences: number
+  stockCartons: number
+  openingCartons: number
+  method: 'rpc' | 'rest'
+  businessMode?: string
+  message: string
+}
+
+export const factoryResetCompany = async (companyCode: string, businessMode?: BusinessMode | string): Promise<FactoryResetResult> => {
+  const token = getSession()?.token
+  if (!token) throw new Error('Session expired')
+
+  const response = await fetch('/api/admin/factory-reset/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-ozone-session': token },
+    body: JSON.stringify({ companyCode, businessMode }),
+    cache: 'no-store',
+  })
+  const payload: any = await response.json().catch(() => ({}))
+  if (!response.ok || payload?.success !== true) {
+    throw new Error(payload?.error || `Factory reset failed (${response.status})`)
+  }
+  return payload as FactoryResetResult
 }

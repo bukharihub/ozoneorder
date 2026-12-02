@@ -2,8 +2,9 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 
-import { Copy, Download, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
-import { callRpc, callRpcRows, listRows, updateRow } from '@/lib/api'
+import { Copy, Download, Plus, RefreshCw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
+import { callRpc, callRpcRows, factoryResetCompany, listRows, updateRow } from '@/lib/api'
+import { BUSINESS_MODES, businessModeLabel, businessModeTemplate, isBusinessMode, type BusinessMode } from '@/lib/businessModes'
 import { downloadCsv, downloadJson, parseCsv } from '@/lib/csv'
 import { errorMessage } from '@/lib/format'
 import { parseLinkedCustomerIds } from '@/lib/linkedCustomers'
@@ -59,6 +60,27 @@ function CustomerMultiPicker({ customers, value, onChange }: { customers: Custom
 
 function StatusBadge({ active }: { active: boolean }) {
   return <span className={`rounded px-2 py-0.5 text-[11px] font-bold ${active ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>{active ? 'Active' : 'Inactive'}</span>
+}
+
+type LiveProgressState = { percent: number; message: string }
+
+const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
+
+function LiveProgress({ percent, message }: LiveProgressState) {
+  const done = percent >= 100
+  return (
+    <div className={`rounded-xl border p-3 ${done ? 'border-emerald-400/50 bg-emerald-500/10 shadow-[0_0_24px_rgba(16,185,129,0.18)]' : 'border-cyan-400/40 bg-cyan-500/10 shadow-[0_0_24px_rgba(34,211,238,0.14)]'}`}>
+      <div className="flex items-center justify-between gap-3">
+        <span className={`text-[11px] font-bold uppercase tracking-wider ${done ? 'text-emerald-100' : 'text-cyan-100'}`}>Live Supabase Update</span>
+        <span className={`text-lg font-black tabular-nums ${done ? 'text-emerald-200' : 'text-cyan-200'}`}>{percent}%</span>
+      </div>
+      <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-800" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+        <div className={`h-full rounded-full transition-[width] duration-700 ease-out ${done ? 'bg-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.9)]' : 'bg-cyan-300 shadow-[0_0_18px_rgba(34,211,238,0.9)]'}`} style={{ width: `${percent}%` }} />
+      </div>
+      <p className={`mt-2 text-xs font-semibold ${done ? 'text-emerald-100' : 'text-cyan-50'}`}>{message}</p>
+      {done && <p className="mt-1 text-[11px] font-bold uppercase tracking-wide text-emerald-300">Completed Successfully in Supabase</p>}
+    </div>
+  )
 }
 
 
@@ -139,6 +161,8 @@ export function Admin() {
     license_expiry_date: session?.company.license_expiry_date || '',
     is_demo_mode: Boolean(session?.company.is_demo_mode),
     demo_started_at: session?.company.demo_started_at ? String(session.company.demo_started_at).slice(0, 16) : '',
+    demo_days: Number(session?.company.demo_days || 40),
+    business_mode: isBusinessMode(session?.company.business_mode) ? session.company.business_mode as BusinessMode : 'DIAPER_MANUFACTURING' as BusinessMode,
     owner_contact_info: session?.company.owner_contact_info || '',
     max_users: session?.company.max_users ?? '',
     entry_lock_date: session?.company.entry_lock_date || '',
@@ -154,14 +178,22 @@ export function Admin() {
   const [userBankAccount, setUserBankAccount] = useState('')
   const [userBankBranch, setUserBankBranch] = useState('')
   const [wizard, setWizard] = useState(false)
-  const [companyForm, setCompanyForm] = useState({ company_code: '', company_name: '', city_country: '', ntn_strn: '', bank_details: '', address: '', license_expiry_date: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10), admin_password: 'admin123', is_demo_mode: true, owner_contact_info: '', max_users: '' })
+  const [companyForm, setCompanyForm] = useState({ company_code: '', company_name: '', city_country: '', ntn_strn: '', bank_details: '', address: '', license_expiry_date: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10), admin_password: 'admin123', is_demo_mode: true, demo_days: 40, business_mode: 'DIAPER_MANUFACTURING' as BusinessMode, owner_contact_info: '', max_users: '' })
   const [productCsv, setProductCsv] = useState(''); const [customerCsv, setCustomerCsv] = useState('')
   const [logoFile, setLogoFile] = useState<File | null>(null); const [logoPreview, setLogoPreview] = useState('')
   const [wizardLogoFile, setWizardLogoFile] = useState<File | null>(null); const [wizardLogoPreview, setWizardLogoPreview] = useState('')
   const [credential, setCredential] = useState<CustomerCredential | null>(null)
   const [busy, setBusy] = useState(false)
   const [resetTarget, setResetTarget] = useState<any | null>(null); const [resetCode, setResetCode] = useState('')
+  const [resetBusinessMode, setResetBusinessMode] = useState<BusinessMode>('DIAPER_MANUFACTURING')
   const [resetToast, setResetToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+  const [demoOpen, setDemoOpen] = useState(false)
+  const [demoTargetCode, setDemoTargetCode] = useState(companyCode)
+  const [demoBusinessMode, setDemoBusinessMode] = useState<BusinessMode>('DIAPER_MANUFACTURING')
+  const [demoDays, setDemoDays] = useState(40)
+  const [demoResult, setDemoResult] = useState<any | null>(null)
+  const [demoProgress, setDemoProgress] = useState<LiveProgressState | null>(null)
+  const [resetProgress, setResetProgress] = useState<LiveProgressState | null>(null)
   const productFile = useRef<HTMLInputElement>(null); const customerFile = useRef<HTMLInputElement>(null); const logoInput = useRef<HTMLInputElement>(null); const wizardLogoInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -169,6 +201,26 @@ export function Admin() {
     const timer = window.setTimeout(() => setResetToast(null), 8000)
     return () => window.clearTimeout(timer)
   }, [resetToast])
+
+  const demoCompanies = useMemo(() => {
+    const rows = (companies.rows || []) as any[]
+    const codes = rows.map((c) => String(c.company_code || '').toUpperCase())
+    if (!companyCode || codes.includes(companyCode.toUpperCase())) return rows
+    return [{ id: `active-${companyCode}`, company_code: companyCode, company_name: session?.company.company_name || '', is_active: true }, ...rows]
+  }, [companies.rows, companyCode, session?.company.company_name])
+
+  useEffect(() => {
+    if (!demoOpen || !isSuper || !demoCompanies.length) return
+    const normalized = demoTargetCode.trim().toUpperCase()
+    if (demoCompanies.some((c: any) => String(c.company_code || '').toUpperCase() === normalized)) {
+      if (demoTargetCode !== normalized) setDemoTargetCode(normalized)
+      return
+    }
+    const preferred = demoCompanies.find((c: any) => String(c.company_code || '').toUpperCase() === companyCode.toUpperCase())
+      || demoCompanies.find((c: any) => c.is_active !== false)
+      || demoCompanies[0]
+    setDemoTargetCode(String(preferred.company_code || '').toUpperCase())
+  }, [demoOpen, isSuper, demoTargetCode, demoCompanies, companyCode])
 
   if (!session) return null
 
@@ -196,10 +248,18 @@ export function Admin() {
         p_max_users: header.max_users === '' ? null : Number(header.max_users),
         p_entry_lock_date: header.entry_lock_date || null,
       })
+      await callRpc('configure_company_demo', {
+        p_company_code: companyCode,
+        p_business_mode: header.business_mode,
+        p_demo_days: header.demo_days,
+        p_is_demo_mode: header.is_demo_mode,
+        p_reset_started_at: false,
+      })
       updateCompany({
         company_name: header.company_name, city_country: header.city_country, ntn_strn: header.ntn_strn,
         bank_details: header.bank_details, address: header.address, license_expiry_date: header.license_expiry_date,
         is_demo_mode: header.is_demo_mode, demo_started_at: header.demo_started_at || null,
+        demo_days: header.demo_days, business_mode: header.business_mode,
         owner_contact_info: header.owner_contact_info, max_users: header.max_users === '' ? null : Number(header.max_users),
         entry_lock_date: header.entry_lock_date || null,
       } as any)
@@ -341,6 +401,13 @@ export function Admin() {
         p_is_demo_mode: companyForm.is_demo_mode, p_owner_contact_info: companyForm.owner_contact_info,
         p_max_users: companyForm.max_users === '' ? null : Number(companyForm.max_users),
       })
+      await callRpc('configure_company_demo', {
+        p_company_code: result.company_code,
+        p_business_mode: companyForm.business_mode,
+        p_demo_days: companyForm.demo_days,
+        p_is_demo_mode: companyForm.is_demo_mode,
+        p_reset_started_at: true,
+      })
       if (wizardLogoFile) {
         const logoUrl = await uploadCompanyLogo(wizardLogoFile, result.company_code)
         const rows = await listRows<SessionCompany>('sys_companies', { filters: { company_code: result.company_code }, limit: 1 })
@@ -360,21 +427,67 @@ export function Admin() {
   const factoryReset = async () => {
     if (!resetTarget) return
     const targetCode = String(resetTarget.company_code).toUpperCase()
+    const ledger = `${targetCode.toLowerCase()}_master_ledger`
+    const products = `${targetCode.toLowerCase()}_products`
     if (!isSuper) { setError('Only SUPER_ADMIN can run a factory reset'); return }
     if (resetCode.trim().toUpperCase() !== targetCode) { setError(`Type the exact company code ${targetCode} to confirm factory reset`); return }
     setError(''); setNotice(''); setResetToast(null); setBusy(true)
+    setResetProgress({ percent: 15, message: `Verifying Super Admin authorization & company schema (${targetCode})...` })
+    const timers = [
+      window.setTimeout(() => setResetProgress({ percent: 45, message: `Clearing ${ledger} vouchers & transactions...` }), 600),
+      window.setTimeout(() => setResetProgress({ percent: 75, message: `Restoring ${products} stock to opening balances & resetting sys_counters...` }), 1500),
+    ]
     try {
-      await callRpc<any>('factory_reset_company', { p_company_code: targetCode })
-      setNotice(FACTORY_RESET_SUCCESS)
-      setResetToast({ type: 'success', message: FACTORY_RESET_SUCCESS })
-      setResetTarget(null); setResetCode(''); bump(); void companies.reload()
+      const result = await factoryResetCompany(targetCode, resetBusinessMode)
+      timers.forEach((timer) => window.clearTimeout(timer))
+      setResetProgress({ percent: 100, message: 'Supabase tables updated & verified!' })
+      const details = `Vouchers 0 (${result.deletedVouchers} removed) · Active sequences 0 (${result.resetCounters} reset) · Stock ${result.stockCartons} / ${result.openingCartons} cartons at opening balance · FG template refreshed for ${businessModeLabel(resetBusinessMode)}`
+      const success = `${FACTORY_RESET_SUCCESS} — ${details}`
+      setNotice(success)
+      setResetToast({ type: 'success', message: success })
+      await wait(1200)
+      setResetTarget(null); setResetCode(''); bump(); void companies.reload(); void users.reload()
     } catch (caught) {
+      timers.forEach((timer) => window.clearTimeout(timer))
+      setResetProgress(null)
       const detail = `Factory Reset failed: ${errorMessage(caught)}`
       setError(detail)
       setResetToast({ type: 'error', message: detail })
-    } finally { setBusy(false) }
+    } finally { timers.forEach((timer) => window.clearTimeout(timer)); setResetProgress(null); setBusy(false) }
   }
 
+  const generateDemo = async () => {
+    const targetCode = demoTargetCode.trim().toUpperCase()
+    const prefix = targetCode.toLowerCase()
+    if (!isSuper) { setError('Only SUPER_ADMIN can generate demo data'); return }
+    if (!targetCode || !demoCompanies.some((c: any) => String(c.company_code || '').toUpperCase() === targetCode)) { setError('Select a target company'); return }
+    setError(''); setNotice(''); setBusy(true)
+    setDemoProgress({ percent: 15, message: `Configuring company trial settings & business mode (${businessModeLabel(demoBusinessMode)})...` })
+    const timers = [
+      window.setTimeout(() => setDemoProgress({ percent: 40, message: `Clearing old records & seeding ${prefix}_products & ${prefix}_customers...` }), 700),
+      window.setTimeout(() => setDemoProgress({ percent: 70, message: `Generating linked Sales Orders, GDNs, Sales Tax Invoices & Bank Receipts in ${prefix}_master_ledger...` }), 1500),
+      window.setTimeout(() => setDemoProgress({ percent: 90, message: 'Verifying ledger balances, FG stock & counters in Supabase...' }), 2400),
+    ]
+    try {
+      const result = await callRpc<any>('generate_business_demo', {
+        p_company_code: targetCode,
+        p_business_mode: demoBusinessMode,
+        p_demo_days: demoDays,
+      })
+      timers.forEach((timer) => window.clearTimeout(timer))
+      setDemoProgress({ percent: 100, message: 'Demo environment 100% updated in Supabase!' })
+      const soNumbers = Array.isArray(result?.generated_so_numbers) ? result.generated_so_numbers.join(', ') : ''
+      setDemoResult(result)
+      setNotice(`${targetCode} demo generated for ${businessModeLabel(demoBusinessMode)} · ${result.vouchers} vouchers · ${result.products} products · ${result.customers} customers · ${demoDays}-day trial${soNumbers ? ` · ${soNumbers}` : ''}`)
+      await wait(1200)
+      setDemoOpen(false)
+      bump(); void companies.reload(); void users.reload(); void customers.reload()
+    } catch (caught) {
+      timers.forEach((timer) => window.clearTimeout(timer))
+      setDemoProgress(null)
+      setError(errorMessage(caught))
+    } finally { timers.forEach((timer) => window.clearTimeout(timer)); setDemoProgress(null); setBusy(false) }
+  }
 
   return (
     <div className="space-y-4">
@@ -385,10 +498,22 @@ export function Admin() {
 
 
       {isSuper && (
-        <Card title="Super Admin — Company Master Control" subtitle="Demo lock, license, factory reset, and company-scoped controls">
+        <Card
+          title="Super Admin — Company Master Control"
+          subtitle="Demo lock, license, business demo, factory reset, and company-scoped controls"
+          actions={<Button onClick={() => {
+            setDemoTargetCode(companyCode.toUpperCase())
+            setDemoBusinessMode(isBusinessMode(session.company.business_mode) ? session.company.business_mode as BusinessMode : 'DIAPER_MANUFACTURING')
+            setDemoDays(Number(session.company.demo_days || 40))
+            setDemoResult(null)
+            setDemoProgress(null)
+            setDemoOpen(true)
+            void companies.reload()
+          }}><Sparkles className="h-3.5 w-3.5" /> Demo Entries / Load Business Demo</Button>}
+        >
           <div className="app-scroll overflow-x-auto">
-            <table className="w-full min-w-[980px] text-left text-xs">
-              <thead className="table-head"><tr><th className="px-3 py-2">Company</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Demo</th><th className="px-3 py-2">Demo Start</th><th className="px-3 py-2">License</th><th className="px-3 py-2">Max Users</th><th className="px-3 py-2">Owner Contact</th><th className="px-3 py-2">Actions</th></tr></thead>
+            <table className="w-full min-w-[1180px] text-left text-xs">
+              <thead className="table-head"><tr><th className="px-3 py-2">Company</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Demo</th><th className="px-3 py-2">Demo Start</th><th className="px-3 py-2">Business Mode</th><th className="px-3 py-2">Trial Days</th><th className="px-3 py-2">License</th><th className="px-3 py-2">Max Users</th><th className="px-3 py-2">Owner Contact</th><th className="px-3 py-2">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {companies.rows.map((c: any) => (
                   <tr key={c.id} className="table-row">
@@ -396,6 +521,8 @@ export function Admin() {
                     <td className="px-3 py-2"><StatusBadge active={c.is_active === true} /></td>
                     <td className="px-3 py-2">{c.is_demo_mode ? <span className="rounded bg-amber-100 px-2 py-0.5 font-bold text-amber-800">DEMO</span> : <span className="rounded bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">FULL</span>}</td>
                     <td className="px-3 py-2">{c.demo_started_at ? String(c.demo_started_at).slice(0, 10) : '—'}</td>
+                    <td className="px-3 py-2">{businessModeLabel(c.business_mode)}</td>
+                    <td className="px-3 py-2">{c.demo_days ?? '—'}</td>
                     <td className="px-3 py-2">{c.license_expiry_date}</td>
                     <td className="px-3 py-2">{c.max_users ?? '—'}</td>
                     <td className="px-3 py-2">{c.owner_contact_info || '—'}</td>
@@ -403,7 +530,22 @@ export function Admin() {
                       <Button variant="secondary" onClick={() => void toggleCompanyActive(c)} disabled={c.company_code === companyCode} title={c.company_code === companyCode ? 'You cannot change the status of your own company' : undefined}>{c.is_active === true ? 'Suspend' : 'Activate'}</Button>
                       <Button variant="secondary" onClick={() => void superCompanyAction('extend_company_demo', c.company_code)}>+7 Days</Button>
                       <Button variant="secondary" onClick={() => void superCompanyAction('convert_company_to_full_license', c.company_code)}>Convert Full</Button>
-                      <Button variant="danger" onClick={() => { setResetTarget(c); setResetCode(''); setError('') }}><Trash2 className="h-3.5 w-3.5" /> Factory Reset</Button>
+                      <Button variant="secondary" onClick={() => {
+                        setDemoTargetCode(String(c.company_code || '').toUpperCase())
+                        setDemoBusinessMode(isBusinessMode(c.business_mode) ? c.business_mode : 'DIAPER_MANUFACTURING')
+                        setDemoDays(Number(c.demo_days || 40))
+                        setDemoResult(null)
+                        setDemoProgress(null)
+                        setDemoOpen(true)
+                        void companies.reload()
+                      }}><Sparkles className="h-3.5 w-3.5" /> Load Demo</Button>
+                      <Button variant="danger" onClick={() => {
+                        setResetTarget(c)
+                        setResetCode('')
+                        setResetBusinessMode(isBusinessMode(c.business_mode) ? c.business_mode : 'DIAPER_MANUFACTURING')
+                        setResetProgress(null)
+                        setError('')
+                      }}><Trash2 className="h-3.5 w-3.5" /> Factory Reset</Button>
                     </div></td>
                   </tr>
                 ))}
@@ -425,6 +567,8 @@ export function Admin() {
             <Field label="Manual entry lock date"><input className="field-input" type="date" value={header.entry_lock_date || ''} onChange={(e) => setHeader({ ...header, entry_lock_date: e.target.value })} /></Field>
             <Field label="Demo mode"><select className="field-input" value={header.is_demo_mode ? 'true' : 'false'} onChange={(e) => setHeader({ ...header, is_demo_mode: e.target.value === 'true' })}><option value="false">false</option><option value="true">true</option></select></Field>
             <Field label="Demo started at"><input className="field-input" type="datetime-local" value={header.demo_started_at} onChange={(e) => setHeader({ ...header, demo_started_at: e.target.value })} /></Field>
+            <Field label="Business mode"><select className="field-input" value={header.business_mode} onChange={(e) => setHeader({ ...header, business_mode: e.target.value as BusinessMode })}>{BUSINESS_MODES.map((mode) => <option key={mode.code} value={mode.code}>{mode.label}</option>)}</select></Field>
+            <Field label="Demo trial days"><input className="field-input" type="number" min={1} max={3650} value={header.demo_days} onChange={(e) => setHeader({ ...header, demo_days: Number(e.target.value) || 1 })} /></Field>
             <Field label="Max users"><input className="field-input" type="number" value={header.max_users} onChange={(e) => setHeader({ ...header, max_users: e.target.value === '' ? '' : Number(e.target.value) })} /></Field>
             <Field label="Owner contact" className="col-span-2"><input className="field-input" value={header.owner_contact_info} onChange={(e) => setHeader({ ...header, owner_contact_info: e.target.value })} placeholder="Owner Name / Phone / WhatsApp" /></Field>
           </div>
@@ -528,7 +672,9 @@ export function Admin() {
               <Field label="License expiry"><input className="field-input" type="date" value={companyForm.license_expiry_date} onChange={(e) => setCompanyForm({ ...companyForm, license_expiry_date: e.target.value })} /></Field>
               <Field label="Address" className="col-span-2"><input className="field-input" value={companyForm.address} onChange={(e) => setCompanyForm({ ...companyForm, address: e.target.value })} /></Field>
               <Field label="Admin password"><input className="field-input" value={companyForm.admin_password} onChange={(e) => setCompanyForm({ ...companyForm, admin_password: e.target.value })} /></Field>
-              <Field label="Demo mode"><select className="field-input" value={companyForm.is_demo_mode ? 'true' : 'false'} onChange={(e) => setCompanyForm({ ...companyForm, is_demo_mode: e.target.value === 'true' })}><option value="true">true (7-day auto lock)</option><option value="false">false (full license)</option></select></Field>
+              <Field label="Demo mode"><select className="field-input" value={companyForm.is_demo_mode ? 'true' : 'false'} onChange={(e) => setCompanyForm({ ...companyForm, is_demo_mode: e.target.value === 'true' })}><option value="true">true (configurable trial)</option><option value="false">false (full license)</option></select></Field>
+              <Field label="Business mode"><select className="field-input" value={companyForm.business_mode} onChange={(e) => setCompanyForm({ ...companyForm, business_mode: e.target.value as BusinessMode })}>{BUSINESS_MODES.map((mode) => <option key={mode.code} value={mode.code}>{mode.label}</option>)}</select></Field>
+              <Field label="Demo trial days"><input className="field-input" type="number" min={1} max={3650} value={companyForm.demo_days} onChange={(e) => setCompanyForm({ ...companyForm, demo_days: Number(e.target.value) || 1 })} /></Field>
               <Field label="Max users"><input className="field-input" type="number" value={companyForm.max_users} onChange={(e) => setCompanyForm({ ...companyForm, max_users: e.target.value })} /></Field>
               <Field label="Owner contact" className="col-span-2"><input className="field-input" value={companyForm.owner_contact_info} onChange={(e) => setCompanyForm({ ...companyForm, owner_contact_info: e.target.value })} placeholder="Owner Name / Phone / WhatsApp" /></Field>
             </div>
@@ -537,7 +683,7 @@ export function Admin() {
               <div className="flex-1 space-y-2"><input ref={wizardLogoInput} type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp" className="hidden" onChange={(e) => { chooseLogo(e.target.files?.[0], 'wizard'); e.target.value = '' }} /><Button variant="secondary" onClick={() => wizardLogoInput.current?.click()}>Choose company logo</Button>{wizardLogoFile && <Button variant="danger" onClick={() => { setWizardLogoFile(null); setWizardLogoPreview('') }}>Remove Logo</Button>}</div>
             </div>
             <div className="grid gap-3 md:grid-cols-2">
-              <Card title="Products CSV"><div className="flex gap-2"><Button variant="secondary" onClick={() => downloadCsv('products_template.csv', [['size_category','product_type','product_name','hs_code','diapers_per_bag','bags_per_carton','opening_stock_ctns','per_diaper_rate','per_carton_rate'],['NB','UNREGISTERED','SMALL OZONE SO FIT-NB Bags-50*8','9619.0090',50,8,100,11.65,0]])}><Download className="h-3.5 w-3.5" /> Template</Button><input ref={productFile} type="file" accept=".csv,text/csv" className="hidden" onChange={async (e) => { const file = e.target.files?.[0]; if (file) setProductCsv(await file.text()); e.target.value = '' }} /><Button variant="secondary" onClick={() => productFile.current?.click()}>Upload products_template.csv</Button></div><p className="mt-2 text-xs text-slate-500">{productCsv ? `${productRows(productCsv).length} product rows ready` : 'No file selected'}</p></Card>
+              <Card title="Products CSV"><div className="flex gap-2"><Button variant="secondary" onClick={() => { const template = businessModeTemplate(companyForm.business_mode); downloadCsv(template.name, template.rows) }}><Download className="h-3.5 w-3.5" /> Template</Button><input ref={productFile} type="file" accept=".csv,text/csv" className="hidden" onChange={async (e) => { const file = e.target.files?.[0]; if (file) setProductCsv(await file.text()); e.target.value = '' }} /><Button variant="secondary" onClick={() => productFile.current?.click()}>Upload products_template.csv</Button></div><p className="mt-2 text-xs text-slate-500">{productCsv ? `${productRows(productCsv).length} product rows ready` : 'No file selected'}</p></Card>
               <Card title="Customers CSV"><div className="flex gap-2"><Button variant="secondary" onClick={() => downloadCsv('customers_template.csv', [['cnic_ntn','strn','business_name','delivery_destination','registration_status','income_tax_status','opening_balance','bank_account_no','bank_branch_name'],['1310203665017','5478763-4','SAMPLE TRADERS','Karachi, Pakistan','Unregister','Filer',0,'PK00BANK0000000000','Main Branch']])}><Download className="h-3.5 w-3.5" /> Template</Button><input ref={customerFile} type="file" accept=".csv,text/csv" className="hidden" onChange={async (e) => { const file = e.target.files?.[0]; if (file) setCustomerCsv(await file.text()); e.target.value = '' }} /><Button variant="secondary" onClick={() => customerFile.current?.click()}>Upload customers_template.csv</Button></div><p className="mt-2 text-xs text-slate-500">{customerCsv ? `${customerRows(customerCsv).length} customer rows ready` : 'No file selected'}</p></Card>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"><p className="font-bold">Build standalone client .exe</p><code className="mt-1 block rounded bg-white p-2 text-[11px]">npm run electron:build:company -- --company={companyForm.company_code || 'CODE'} --expiry={companyForm.license_expiry_date} --name="{companyForm.company_name || 'Company Name'}"</code></div>
@@ -546,18 +692,55 @@ export function Admin() {
         </Modal>
       )}
 
-      {resetTarget && isSuper && (
-        <Modal title="Factory Reset Company Data" onClose={() => { setResetTarget(null); setResetCode('') }}>
+      {demoOpen && isSuper && (
+        <Modal title="Load Business Demo Entries" onClose={() => { if (!busy) { setDemoOpen(false); setDemoProgress(null); setError('') } }} wide>
           <div className="space-y-4">
-            <Notice type="warn"><ShieldAlert className="mr-1 inline h-4 w-4" /> This permanently deletes all vouchers in {resetTarget.company_code}_master_ledger, restores product stock to opening balances, and resets document sequences. Customers, products, companies, and users are preserved.</Notice>
+            {error && <Notice type="error">{error}</Notice>}
+            {companies.error && <Notice type="error">Unable to load registered companies: {companies.error}</Notice>}
+            <Notice type="warn">This generates a complete demo environment and replaces the selected company&apos;s products, customers, and vouchers. Existing company users and settings are preserved.</Notice>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+              <Field label="Target company (company_code)" className="col-span-2"><select className="field-input" value={demoTargetCode} onChange={(e) => setDemoTargetCode(e.target.value)} disabled={busy || (companies.loading && !demoCompanies.length)}>{companies.loading && !demoCompanies.length && <option value="">Loading registered companies…</option>}{!companies.loading && !demoCompanies.length && <option value="">No registered companies found</option>}{demoCompanies.map((c: any) => <option key={c.id} value={String(c.company_code || '').toUpperCase()}>{c.company_code} — {c.company_name}</option>)}</select></Field>
+              <Field label="Demo trial duration (days)"><input className="field-input" type="number" min={1} max={3650} disabled={busy} value={demoDays} onChange={(e) => setDemoDays(Number(e.target.value) || 1)} /></Field>
+              <Field label="Business mode" className="col-span-3"><select className="field-input" value={demoBusinessMode} onChange={(e) => setDemoBusinessMode(e.target.value as BusinessMode)} disabled={busy}>{BUSINESS_MODES.map((mode) => <option key={mode.code} value={mode.code}>{mode.label}</option>)}</select></Field>
+            </div>
+            <div>
+              <p className="mb-2 text-xs font-bold text-slate-700">Quick trial presets</p>
+              <div className="flex flex-wrap gap-2">{[40, 14, 7, 2, 1].map((days) => <Button key={days} variant={demoDays === days ? 'primary' : 'secondary'} disabled={busy} onClick={() => setDemoDays(days)}>{days} Days</Button>)}</div>
+            </div>
+            <Notice type="info">The trial can be changed anytime from Super Admin controls. Current selection: {businessModeLabel(demoBusinessMode)} · {demoDays} days · expires {new Date(Date.now() + demoDays * 86400000).toLocaleDateString()}.</Notice>
+            {demoResult && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+                <p className="font-bold">Last generated: {demoResult.company_code}</p>
+                <p>{demoResult.products} products · {demoResult.customers} customers · {demoResult.vouchers} vouchers · {demoResult.deleted_vouchers} old vouchers replaced</p>
+                <p className="mt-1">Sales orders: {Array.isArray(demoResult.generated_so_numbers) ? demoResult.generated_so_numbers.join(', ') : '—'}</p>
+                <p>Booker login: {demoResult.booker_username || 'not created (user limit reached)'} / Demo@123</p>
+              </div>
+            )}
+            {demoProgress && <LiveProgress {...demoProgress} />}
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" disabled={busy} onClick={() => setDemoOpen(false)}>Cancel</Button>
+              <Button onClick={() => void generateDemo()} disabled={busy || !demoTargetCode || demoDays < 1 || !demoCompanies.some((c: any) => String(c.company_code || '').toUpperCase() === demoTargetCode.toUpperCase())}>{busy ? 'Generating…' : 'Generate Complete Demo Environment'}</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {resetTarget && isSuper && (
+        <Modal title="Factory Reset Company Data" onClose={() => { if (!busy) { setResetTarget(null); setResetCode(''); setResetProgress(null) } }}>
+          <div className="space-y-4">
+            <Notice type="warn"><ShieldAlert className="mr-1 inline h-4 w-4" /> This permanently deletes all vouchers, sales orders, invoices and receipts for {resetTarget.company_code}, restores product stock to opening balances, resets document sequences, and refreshes the FG import sample template for the selected business mode. Customers, products, companies, and users are preserved.</Notice>
             <div className="rounded-lg border border-rose-400/30 bg-rose-500/5 p-4">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-rose-200/70">Target company code</p>
               <p className="mt-1 font-mono text-2xl font-bold tracking-widest text-rose-100">{String(resetTarget.company_code).toUpperCase()}</p>
               <p className="mt-1 text-xs text-slate-400">{resetTarget.company_name || 'Company'}</p>
             </div>
+            <Field label="Business Mode (refreshes FG sample template)">
+              <select className="field-input" value={resetBusinessMode} onChange={(e) => setResetBusinessMode(e.target.value as BusinessMode)} disabled={busy}>{BUSINESS_MODES.map((mode) => <option key={mode.code} value={mode.code}>{mode.label}</option>)}</select>
+            </Field>
             <Field label={`Type ${String(resetTarget.company_code).toUpperCase()} to confirm`}>
               <input className="field-input uppercase" autoFocus autoComplete="off" spellCheck={false} disabled={busy} value={resetCode} onChange={(e) => setResetCode(e.target.value.toUpperCase())} placeholder={String(resetTarget.company_code).toUpperCase()} />
             </Field>
+            {resetProgress && <LiveProgress {...resetProgress} />}
             <div className="flex justify-end gap-2">
               <Button variant="secondary" disabled={busy} onClick={() => { setResetTarget(null); setResetCode('') }}>Cancel</Button>
               <Button variant="danger" onClick={() => void factoryReset()} disabled={busy || resetCode.trim().toUpperCase() !== String(resetTarget.company_code).toUpperCase()}>{busy ? 'Resetting…' : 'Confirm Factory Reset'}</Button>

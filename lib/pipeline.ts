@@ -88,7 +88,6 @@ export const pendingSoRows = (ledger: LedgerRow[]) =>
 
 export const deliverableGdnRows = (ledger: LedgerRow[]) =>
   ledger.filter((row) => row.voucher_type === 'GDN_GATE_PASS'
-    && row.status === 'DELIVERED'
     && !invoiceForGdn(ledger, row.voucher_no))
 
 export const unpaidInvoiceRows = (ledger: LedgerRow[]) =>

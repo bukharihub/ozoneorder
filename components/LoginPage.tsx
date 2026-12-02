@@ -23,7 +23,7 @@ export function LoginPage() {
   const [companyNote, setCompanyNote] = useState('')
   const [error, setError] = useState('')
   const [locked, setLocked] = useState(false)
-  const [lockInfo, setLockInfo] = useState<{ isDemoExpired?: boolean; ownerContact?: string }>({})
+  const [lockInfo, setLockInfo] = useState<{ isDemoExpired?: boolean; ownerContact?: string; demoDays?: number }>({})
   const [busy, setBusy] = useState(false)
   const [checking, setChecking] = useState(false)
 
@@ -36,7 +36,7 @@ export function LoginPage() {
       if (result.locked) {
         setLocked(true)
         setError(result.message)
-        setLockInfo({ isDemoExpired: result.demo_expired, ownerContact: result.owner_contact_info || '' })
+        setLockInfo({ isDemoExpired: result.demo_expired, ownerContact: result.owner_contact_info || '', demoDays: result.demo_days || undefined })
         return
       }
       if (result.exists) {
@@ -98,8 +98,10 @@ export function LoginPage() {
     } catch (caught) {
       const message = friendlyErrorMessage(caught)
       if (message.toLowerCase().includes('license') || message.toLowerCase().includes('demo period') || message.toLowerCase().includes('locked')) {
+        const days = Number(message.match(/\((\d+) Days?\)/i)?.[1] || 0)
         setLocked(true)
         setError(message)
+        setLockInfo((current) => ({ ...current, isDemoExpired: message.toLowerCase().includes('demo period'), demoDays: days || current.demoDays }))
       } else {
         setError(message)
       }
@@ -110,6 +112,7 @@ export function LoginPage() {
 
   if (locked) {
     const wa = lockInfo.ownerContact?.replace(/[^0-9]/g, '')
+    const demoDays = lockInfo.demoDays || Number(error.match(/\((\d+) Days?\)/i)?.[1] || 7)
     return (
       <main className="login-shell relative flex min-h-screen items-center justify-center overflow-hidden p-4 pb-20">
         <div className="pointer-events-none absolute inset-0 opacity-[0.1]" style={{ backgroundImage: 'linear-gradient(rgba(34,211,238,.25) 1px, transparent 1px), linear-gradient(90deg, rgba(34,211,238,.25) 1px, transparent 1px)', backgroundSize: '44px 44px' }} />
@@ -117,9 +120,9 @@ export function LoginPage() {
           <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-400/40 bg-rose-500/10 text-rose-300">
             <LockKeyhole className="h-7 w-7" />
           </div>
-          <h1 className="text-lg font-extrabold text-rose-200">{lockInfo.isDemoExpired ? 'Demo Period (7 Days) Has Expired — System Auto-Locked' : 'System Access Locked'}</h1>
+          <h1 className="text-lg font-extrabold text-rose-200">{lockInfo.isDemoExpired ? `Demo Period (${demoDays} Days) Has Expired — System Auto-Locked` : 'System Access Locked'}</h1>
           <p className="mt-3 text-xs text-slate-400">{lockInfo.isDemoExpired ? 'Please contact the Owner to activate your full license.' : error}</p>
-          <p className="mt-2 text-xs text-slate-400">ڈیمو کی مدت (7 دن) ختم ہو گئی ہے — سسٹم خودکار طور پر لاک ہو گیا ہے۔ براہ کرم مکمل لائسنس کے لیے مالک سے رابطہ کریں۔</p>
+          <p className="mt-2 text-xs text-slate-400">ڈیمو کی مدت ({demoDays} دن) ختم ہو گئی ہے — سسٹم خودکار طور پر لاک ہو گیا ہے۔ براہ کرم مکمل لائسنس کے لیے مالک سے رابطہ کریں۔</p>
           {lockInfo.ownerContact && <p className="mt-3 text-xs font-semibold text-cyan-200">Owner Contact: {lockInfo.ownerContact}</p>}
           {wa && <a className="mt-4 inline-block rounded-lg neon-button px-4 py-2 text-xs font-bold" href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer">Contact on WhatsApp</a>}
           <div className="mt-5">

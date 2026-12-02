@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react'
 import { Eye, Pencil, Plus, Printer, Trash2 } from 'lucide-react'
 import { callRpcRows, deleteRow, insertRow, listRows, nextVoucher, updateRow } from '@/lib/api'
+import { amountInWords } from '@/lib/calc'
 import { errorMessage, money, todayIso } from '@/lib/format'
 import { parseLinkedCustomerIds } from '@/lib/linkedCustomers'
 import { balanceDue, invoiceStatus, unpaidInvoiceRows } from '@/lib/pipeline'
@@ -131,25 +132,14 @@ export function Receipts() {
         bank_receipt_amount: amount,
         bank_reference: reference,
         net_invoice_total: amount,
-        amount_in_words: `${amount}`,
-        status: 'PAID' as const,
+        amount_in_words: amountInWords(amount),
+        status: (amount >= outstanding ? 'PAID' : 'PARTIAL_PAID') as 'PAID' | 'PARTIAL_PAID',
         created_by: session.user.username,
       }
       let saved: LedgerRow
       if (editing) saved = await updateRow<LedgerRow>(tables.ledger, editing.id, payload)
       else saved = await insertRow<LedgerRow>(tables.ledger, { voucher_type: 'BANK_RECEIPT', ...payload })
 
-      const rowsAfterSave = [
-        ...ledger.rows.filter((row) => row.id !== editing?.id),
-        saved,
-      ]
-      const invoice = rowsAfterSave.find((row) => row.voucher_type === 'SALES_TAX_INVOICE' && row.voucher_no === selectedInvoice.voucher_no)
-      if (invoice) {
-        const nextStatus = invoiceStatus(rowsAfterSave, invoice)
-        await updateRow(tables.ledger, invoice.id, { status: nextStatus })
-        const order = rowsAfterSave.find((row) => row.voucher_type === 'SALES_ORDER' && row.voucher_no === invoice.linked_so_no)
-        if (order) await updateRow(tables.ledger, order.id, { status: nextStatus })
-      }
       setCompleted(saved)
       setNotice(editing ? 'Bank receipt updated' : 'Bank receipt posted')
       setShowForm(false)
@@ -167,14 +157,6 @@ export function Receipts() {
     if (!window.confirm(`Delete bank receipt ${row.voucher_no}?`)) return
     try {
       await deleteRow(tables.ledger, row.id)
-      const rowsAfterDelete = ledger.rows.filter((item) => item.id !== row.id)
-      const invoice = rowsAfterDelete.find((item) => item.voucher_type === 'SALES_TAX_INVOICE' && item.voucher_no === row.linked_gdn_no)
-      if (invoice) {
-        const nextStatus = invoiceStatus(rowsAfterDelete, invoice)
-        await updateRow(tables.ledger, invoice.id, { status: nextStatus })
-        const order = rowsAfterDelete.find((item) => item.voucher_type === 'SALES_ORDER' && item.voucher_no === invoice.linked_so_no)
-        if (order) await updateRow(tables.ledger, order.id, { status: nextStatus })
-      }
       if (completed?.id === row.id) setCompleted(null)
       if (viewing?.id === row.id) setViewing(null)
       bump()

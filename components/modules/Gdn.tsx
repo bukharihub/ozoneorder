@@ -1,12 +1,13 @@
 'use client'
 
 import React, { useEffect, useState } from 'react'
-import { Eye, Pencil, Plus, Printer, Trash2 } from 'lucide-react'
-import { callRpc, deleteRow, insertRow, listRows, nextVoucher, updateRow } from '@/lib/api'
+import { Eye, Pencil, Printer, Trash2 } from 'lucide-react'
+import { callRpc, deleteRow, insertRow, listRows, nextVoucher, updateCascadeRow, updateRow } from '@/lib/api'
 import { errorMessage, quantity, todayIso } from '@/lib/format'
-import { invoiceForGdn, pendingSoRows } from '@/lib/pipeline'
+import { invoiceFromGdn } from '@/lib/invoice'
+import { invoiceForGdn, pendingSoRows, receiptsForInvoice, soProgress } from '@/lib/pipeline'
 import { useRows } from '@/lib/useRows'
-import type { LedgerRow, LineItem, Product } from '@/lib/types'
+import type { Customer, LedgerRow, LineItem, Product } from '@/lib/types'
 import { lockReason, recordLocked } from '@/lib/guards'
 import { hasPermission } from '@/lib/permissions'
 import { useApp } from '../AppProvider'
@@ -20,6 +21,7 @@ export function Gdn() {
   const gdns = useRows<LedgerRow>(() => listRows(tables!.ledger, { filters: { voucher_type: 'GDN_GATE_PASS' }, order: 'created_at', ascending: false }), [tables?.ledger, version])
   const ledger = useRows<LedgerRow>(() => listRows(tables!.ledger, { order: 'created_at', ascending: false }), [tables?.ledger, version])
   const products = useRows<Product>(() => listRows(tables!.products), [tables?.products, version])
+  const customers = useRows<Customer>(() => listRows(tables!.customers), [tables?.customers, version])
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState<LedgerRow | null>(null)
   const [soNo, setSoNo] = useState('')
@@ -54,9 +56,9 @@ export function Gdn() {
   const selectedOrder = ledger.rows.find((row) => row.voucher_type === 'SALES_ORDER' && row.voucher_no === soNo) || null
   const lines = selectedOrder?.line_items.filter((item) => Number(item.pending_ctns) > 0 || editing?.line_items.some((line) => line.product_id === item.product_id)) || []
 
-  const openNew = () => {
+  const openDispatch = (order: LedgerRow) => {
     if (!canCreate) { setError('Permission denied: create GDN'); return }
-    setEditing(null); setSoNo(''); setDate(todayIso()); setDispatch({})
+    setEditing(null); setSoNo(order.voucher_no); setDate(todayIso()); setDispatch({})
     setHeader({ vehicle_1: '', driver_1: '', remarks_1: '', vehicle_2: '', driver_2: '', remarks_2: '', outward_time: '' })
     setError(''); setShowForm(true)
   }
@@ -65,7 +67,11 @@ export function Gdn() {
     if (!canEdit) { setError('Permission denied: edit GDN'); return }
     const reason = lockReason(row, session.user, session.company)
     if (reason) { setError(reason); return }
-    if (invoiceForGdn(ledger.rows, row.voucher_no)) { setError('Locked: Sales Tax Invoice already generated'); return }
+    const linkedInvoice = invoiceForGdn(ledger.rows, row.voucher_no)
+    if (linkedInvoice && receiptsForInvoice(ledger.rows, linkedInvoice.voucher_no).length) {
+      setError('Locked: Bank Receipt already posted')
+      return
+    }
     setEditing(row)
     setSoNo(row.linked_so_no)
     setDate(row.voucher_date)
@@ -85,6 +91,9 @@ export function Gdn() {
     setError('')
     try {
       if (!selectedOrder) throw new Error('Select an approved sales order')
+      if (!editing && !selectableOrders.some((row) => row.voucher_no === selectedOrder.voucher_no)) {
+        throw new Error('GDN can only be created from a pending or partial delivered sales order')
+      }
       const sourceLines = selectedOrder.line_items.filter((item) => Number(item.pending_ctns) > 0 || editing?.line_items.some((line) => line.product_id === item.product_id))
       const built: LineItem[] = []
       for (const item of sourceLines) {
@@ -127,15 +136,28 @@ export function Gdn() {
         booked_by_user_id: selectedOrder.booked_by_user_id || null,
         booked_by_name: selectedOrder.booked_by_name || null,
       }
+      const linkedInvoice = editing ? invoiceForGdn(ledger.rows, editing.voucher_no) : null
+      if (linkedInvoice && receiptsForInvoice(ledger.rows, linkedInvoice.voucher_no).length) {
+        throw new Error('Locked: Bank Receipt already posted')
+      }
       let saved: LedgerRow
-      if (editing) saved = await updateRow<LedgerRow>(tables.ledger, editing.id, payload)
-      else saved = await insertRow<LedgerRow>(tables.ledger, { voucher_type: 'GDN_GATE_PASS', ...payload })
+      if (editing) {
+        saved = linkedInvoice
+          ? await updateCascadeRow<LedgerRow>(tables.ledger, editing.id, payload)
+          : await updateRow<LedgerRow>(tables.ledger, editing.id, payload)
+      } else {
+        saved = await insertRow<LedgerRow>(tables.ledger, { voucher_type: 'GDN_GATE_PASS', ...payload })
+      }
+      if (linkedInvoice) {
+        const customer = customers.rows.find((item) => item.id === selectedOrder.customer_id) || null
+        await updateCascadeRow<LedgerRow>(tables.ledger, linkedInvoice.id, invoiceFromGdn(saved, customer))
+      }
       await callRpc('sync_sales_order', {
         p_company_code: session.company.company_code,
         p_so_no: selectedOrder.voucher_no,
       })
       setCompleted(saved)
-      setNotice(editing ? 'GDN updated and stock adjusted' : 'GDN created and stock deducted')
+      setNotice(editing ? 'GDN updated, stock adjusted and invoice synced' : 'GDN created and stock deducted')
       setShowForm(false)
       bump()
       gdns.reload()
@@ -167,9 +189,8 @@ export function Gdn() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">GDN &amp; Gate Pass</h1>
-          <p className="text-xs text-slate-500">Partial dispatch tracking with automatic FG stock reversal on edit or delete.</p>
+          <p className="text-xs text-slate-500">Dispatch only against a pending or partial delivered sales order; FG stock is deducted automatically.</p>
         </div>
-        {canCreate && <Button onClick={openNew}><Plus className="h-3.5 w-3.5" /> New GDN / Gate Pass</Button>}
       </div>
       <PipelineBreadcrumb row={completed || viewing} ledger={ledger.rows} />
       {completed && !showForm && (
@@ -179,6 +200,31 @@ export function Gdn() {
       )}
       {(error || gdns.error) && <Notice type="error">{error || gdns.error}</Notice>}
       {notice && !showForm && <Notice type="success">{notice}</Notice>}
+      <Card
+        title="Pending sales orders awaiting dispatch"
+        subtitle="A GDN / Gate Pass can only be created from a Pending or Partial Delivered sales order with a remaining balance."
+      >
+        {!selectableOrders.length ? (
+          <p className="text-xs text-slate-500">No pending sales orders. Create a Sales Order first, then dispatch from here.</p>
+        ) : (
+          <div className="grid gap-2 md:grid-cols-2">
+            {selectableOrders.map((order) => {
+              const progress = soProgress(ledger.rows, order)
+              return (
+                <div key={order.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-xs">
+                    <p className="font-bold text-blue-800">{order.voucher_no} · {order.customer_name}</p>
+                    <p className="mt-0.5 text-slate-600">
+                      Ordered {quantity(progress.ordered)} · Delivered {quantity(progress.delivered)} · Pending <strong className="text-blue-700">{quantity(progress.pending)}</strong> cartons
+                    </p>
+                  </div>
+                  {canCreate && <Button onClick={() => openDispatch(order)}>Dispatch</Button>}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </Card>
       <Card>
         <div className="app-scroll overflow-x-auto">
           <table className="w-full min-w-[780px] text-left text-xs">
@@ -209,7 +255,7 @@ export function Gdn() {
       </Card>
 
       {showForm && (
-        <Modal title={editing ? `Edit ${editing.voucher_no}` : 'New GDN / Gate Pass'} onClose={() => setShowForm(false)} wide>
+        <Modal title={editing ? `Edit ${editing.voucher_no}` : `Dispatch against ${selectedOrder?.voucher_no || 'Sales Order'}`} onClose={() => setShowForm(false)} wide>
           <div className="space-y-4">
             {error && <Notice type="error">{error}</Notice>}
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">

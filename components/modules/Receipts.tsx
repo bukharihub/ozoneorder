@@ -116,6 +116,7 @@ export function Receipts() {
     setError('')
     try {
       if (!selectedInvoice) throw new Error('Select an invoice')
+      if (!editing && outstanding <= 0) throw new Error('Select an unpaid or partially paid invoice')
       if (amount <= 0) throw new Error('Receipt amount must be positive')
       if (amount > outstanding) throw new Error(`Amount exceeds outstanding balance of ${money(outstanding)}`)
       const payload: any = {
@@ -272,7 +273,13 @@ export function Receipts() {
               <Field label="Amount"><input className="field-input" type="number" step="0.01" value={amount} onChange={(event) => setAmount(Number(event.target.value))} /></Field>
               <Field label="Bank reference" className="col-span-2"><input className="field-input" value={reference} onChange={(event) => setReference(event.target.value)} /></Field>
             </div>
-            {selectedInvoice && <Notice type="info">Invoice total: {money(selectedInvoice.net_invoice_total)} · Outstanding: {money(outstanding)}</Notice>}
+            {selectedInvoice && (
+              <Notice type="info">
+                Invoice total: {money(selectedInvoice.net_invoice_total)} · Outstanding: {money(outstanding)}
+                {amount > 0 && amount < outstanding && <span className="block font-bold text-amber-700">Partial payment — {money(outstanding - amount)} will remain pending on this invoice.</span>}
+                {amount > 0 && amount >= outstanding && <span className="block font-bold text-emerald-700">Full payment — this receipt will clear the invoice.</span>}
+              </Notice>
+            )}
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button>
               <Button onClick={() => void save()}>{editing ? 'Update receipt' : 'Post receipt'}</Button>

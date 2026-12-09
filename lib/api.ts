@@ -109,6 +109,28 @@ export const updateRow = <T = Row>(table: string, id: string, patch: Row): Promi
   return unwrap<T>(supabase.from(table).update(patch).eq('id', id).select().single())
 }
 
+const missingCascadeRpc = (error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error || '')
+  return /could not find the function|pgrst202|schema cache/i.test(message)
+}
+
+export const updateCascadeRow = async <T = Row>(table: string, id: string, patch: Row): Promise<T> => {
+  assertCompanyProfileWrite(table, 'update')
+  assertCustomerWrite(table, 'update', patch)
+  const session = getSession()
+  if (!session) throw new Error('Session expired')
+  try {
+    return await callRpc<T>('update_master_ledger', {
+      p_company_code: session.company.company_code,
+      p_row_id: id,
+      p_patch: patch,
+    })
+  } catch (error) {
+    if (!missingCascadeRpc(error)) throw error
+    return updateRow<T>(table, id, patch)
+  }
+}
+
 export const deleteRow = (table: string, id: string): Promise<void> => {
   assertCompanyProfileWrite(table, 'delete')
   assertCustomerWrite(table, 'delete')
@@ -168,8 +190,12 @@ export interface FactoryResetResult {
   success: boolean
   companyCode: string
   deletedVouchers: number
+  deletedProducts: number
+  deletedCustomers: number
   resetCounters: number
   remainingVouchers: number
+  remainingProducts: number
+  remainingCustomers: number
   activeSequences: number
   stockCartons: number
   openingCartons: number

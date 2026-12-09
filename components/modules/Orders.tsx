@@ -2,10 +2,11 @@
 
 import React, { useEffect, useMemo, useState } from 'react'
 import { Eye, Pencil, Plus, Printer, Trash2 } from 'lucide-react'
-import { callRpcRows, deleteRow, insertRow, listRows, nextVoucher, updateRow } from '@/lib/api'
+import { callRpcRows, deleteRow, insertRow, listRows, nextVoucher, updateCascadeRow, updateRow } from '@/lib/api'
 import { calculateTotals, round2 } from '@/lib/calc'
 import { errorMessage, money, quantity, todayIso } from '@/lib/format'
 import { bookerForCustomer, normalizeBookers, normalizeLinkedCustomerIds, type BookerInfo } from '@/lib/linkedCustomers'
+import { gdnsForSo, soProgress } from '@/lib/pipeline'
 import { useRows } from '@/lib/useRows'
 import type { Customer, LedgerRow, LineItem, Product } from '@/lib/types'
 import { lockReason, recordLocked } from '@/lib/guards'
@@ -78,6 +79,8 @@ export function Orders() {
 
   if (!session || !tables) return null
 
+  const editingHasGdn = Boolean(editing && gdnsForSo(ledger.rows, editing.voucher_no).length)
+
   const detailedLines = lines.map((line) => {
     const product = products.rows.find((item) => item.id === line.product_id)
     if (!product) return null
@@ -117,8 +120,6 @@ export function Orders() {
     if (!canEdit) { setError('Permission denied: edit Sales Order'); return }
     const reason = lockReason(row, session.user, session.company)
     if (reason) { setError(reason); return }
-    const hasGdn = ledger.rows.some((item) => item.voucher_type === 'GDN_GATE_PASS' && item.linked_so_no === row.voucher_no)
-    if (hasGdn) { setError('Locked: Delivery/GDN already processed'); return }
     setEditing(row)
     setCustomerId(row.customer_id || '')
     setVoucherDate(row.voucher_date)
@@ -127,19 +128,22 @@ export function Orders() {
     setShowForm(true)
   }
 
-  const buildLineItems = (): LineItem[] => detailedLines.map((line) => ({
-    product_id: line.product.id,
-    product_name: line.product.product_name,
-    hs_code: line.product.hs_code,
-    size_category: line.product.size_category,
-    pcs_per_carton: line.product.pcs_per_carton,
-    ordered_ctns: line.cartons,
-    delivered_ctns: 0,
-    pending_ctns: line.cartons,
-    pcs: line.pcs,
-    rate: line.rate,
-    exclusive_value: line.exclusive,
-  }))
+  const buildLineItems = (deliveredByProduct: Map<string, number> = new Map()): LineItem[] => detailedLines.map((line) => {
+    const delivered = deliveredByProduct.get(line.product.id) || 0
+    return {
+      product_id: line.product.id,
+      product_name: line.product.product_name,
+      hs_code: line.product.hs_code,
+      size_category: line.product.size_category,
+      pcs_per_carton: line.product.pcs_per_carton,
+      ordered_ctns: line.cartons,
+      delivered_ctns: delivered,
+      pending_ctns: Math.max(line.cartons - delivered, 0),
+      pcs: line.pcs,
+      rate: line.rate,
+      exclusive_value: line.exclusive,
+    }
+  })
 
   const save = async () => {
     setError('')
@@ -148,14 +152,39 @@ export function Orders() {
     try {
       if (!customer) throw new Error('Select a customer')
       if (!detailedLines.length) throw new Error('Add at least one valid product line')
+      const hasGdn = Boolean(editing && gdnsForSo(ledger.rows, editing.voucher_no).length)
+      if (hasGdn && editing && customer.id !== editing.customer_id) {
+        throw new Error('Customer cannot be changed after a GDN has been dispatched')
+      }
+      const deliveredByProduct = new Map<string, number>()
+      if (editing) {
+        gdnsForSo(ledger.rows, editing.voucher_no).forEach((gdn) => {
+          gdn.line_items.forEach((item) => {
+            deliveredByProduct.set(item.product_id, (deliveredByProduct.get(item.product_id) || 0) + Number(item.delivered_ctns || 0))
+          })
+        })
+      }
+      for (const [productId, delivered] of deliveredByProduct) {
+        if (delivered <= 0) continue
+        if (!detailedLines.some((line) => line.product.id === productId)) {
+          throw new Error('Products already dispatched on a GDN cannot be removed from the sales order')
+        }
+      }
       for (const line of detailedLines) {
-        const available = Number(line.product.current_stock_ctns)
+        const delivered = deliveredByProduct.get(line.product.id) || 0
+        const available = Number(line.product.current_stock_ctns) + delivered
         if (line.cartons <= 0) throw new Error(`Cartons must be positive for ${line.product.product_name}`)
+        if (line.cartons < delivered) {
+          throw new Error(`Ordered cartons for ${line.product.product_name} cannot be below the ${quantity(delivered)} already dispatched`)
+        }
         if (line.cartons > available) {
           throw new Error(`Insufficient FG stock for ${line.product.product_name}. Available: ${quantity(available)} cartons`)
         }
       }
-      const lineItems = buildLineItems()
+      const lineItems = buildLineItems(deliveredByProduct)
+      const totalOrdered = lineItems.reduce((sum, item) => sum + item.ordered_ctns, 0)
+      const totalDelivered = lineItems.reduce((sum, item) => sum + Number(item.delivered_ctns || 0), 0)
+      const status = totalDelivered <= 0 ? 'PENDING' : totalDelivered >= totalOrdered ? 'DELIVERED' : 'PARTIAL_DELIVERED'
       const payload = {
         voucher_no: editing?.voucher_no || await nextVoucher('SO-{YYYY}-{SEQ}', 2),
         voucher_date: voucherDate,
@@ -168,7 +197,7 @@ export function Orders() {
         filer_status: customer.income_tax_status,
         registration_status: customer.registration_status,
         line_items: lineItems,
-        total_cartons: lineItems.reduce((sum, item) => sum + item.ordered_ctns, 0),
+        total_cartons: totalOrdered,
         total_pcs: lineItems.reduce((sum, item) => sum + item.pcs, 0),
         total_exclusive_value: totals.exclusive,
         sales_tax_18: totals.salesTax,
@@ -176,7 +205,7 @@ export function Orders() {
         amount_before_236g: totals.amountBefore236g,
         advance_tax_236g: totals.advanceTax,
         net_invoice_total: totals.netTotal,
-        status: 'PENDING' as const,
+        status,
         created_by: session.user.username,
         booked_by_user_id: session.user.role !== 'CUSTOMER' && inheritedBooker ? inheritedBooker.id : session.user.id,
         booked_by_name: session.user.role !== 'CUSTOMER' && inheritedBooker ? inheritedBooker.full_name : (session.user.full_name || session.user.username),
@@ -184,7 +213,9 @@ export function Orders() {
       let saved: LedgerRow
       if (editing) {
         const { voucher_no, ...patch } = payload
-        saved = await updateRow<LedgerRow>(tables.ledger, editing.id, patch as any)
+        saved = hasGdn
+          ? await updateCascadeRow<LedgerRow>(tables.ledger, editing.id, patch as any)
+          : await updateRow<LedgerRow>(tables.ledger, editing.id, patch as any)
         setNotice('Sales order updated')
       } else {
         saved = await insertRow<LedgerRow>(tables.ledger, { voucher_type: 'SALES_ORDER', ...payload })
@@ -242,7 +273,7 @@ export function Orders() {
         <div className="app-scroll overflow-x-auto">
           <table className="w-full min-w-[960px] text-left text-xs">
             <thead className="table-head">
-              <tr><th className="px-3 py-2">Order No</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Customer</th><th className="px-3 py-2">Booker</th><th className="px-3 py-2 text-right">Cartons</th><th className="px-3 py-2">Status</th><th className="px-3 py-2" /></tr>
+              <tr><th className="px-3 py-2">Order No</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Customer</th><th className="px-3 py-2">Booker</th><th className="px-3 py-2 text-right">Cartons</th><th className="px-3 py-2 text-right">Pending</th><th className="px-3 py-2">Status</th><th className="px-3 py-2" /></tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {orders.rows.map((row) => (
@@ -252,6 +283,7 @@ export function Orders() {
                   <td className="px-3 py-2">{row.customer_name}</td>
                   <td className="px-3 py-2">{row.booked_by_name || <span className="text-slate-400">—</span>}</td>
                   <td className="px-3 py-2 text-right">{quantity(row.total_cartons)}</td>
+                  <td className="px-3 py-2 text-right font-bold text-blue-700">{quantity(soProgress(ledger.rows, row).pending)}</td>
                   <td className="px-3 py-2">
                     <div className="flex flex-col gap-1">
                       <span className={`inline-block w-fit rounded px-2 py-0.5 text-[10px] font-bold ${row.status === 'PENDING' ? 'bg-amber-100 text-amber-800' : row.status === 'PARTIAL_DELIVERED' ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'}`}>{row.status}</span>
@@ -279,7 +311,7 @@ export function Orders() {
             {error && <Notice type="error">{error}</Notice>}
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <Field label="Customer" className="col-span-2">
-                <select className="field-input" value={customerId} onChange={(event) => { setCustomerId(event.target.value); setLines([{ product_id: '', cartons: 1 }]) }} disabled={session.user.role === 'CUSTOMER' && linkedCustomerIds.length <= 1}>
+                <select className="field-input" value={customerId} onChange={(event) => { setCustomerId(event.target.value); setLines([{ product_id: '', cartons: 1 }]) }} disabled={editingHasGdn || (session.user.role === 'CUSTOMER' && linkedCustomerIds.length <= 1)}>
                   <option value="">Select customer</option>
                   {(session.user.role === 'CUSTOMER' ? customers.rows.filter((item) => linkedCustomerIds.includes(item.id)) : customers.rows).map((item) => <option key={item.id} value={item.id}>{item.business_name} ({item.registration_status}) · Booker: {bookerForCustomer(bookers, item.id)?.full_name || 'Unassigned'}</option>)}
                 </select>

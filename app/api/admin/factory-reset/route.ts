@@ -8,11 +8,18 @@ export const dynamic = 'force-dynamic'
 const NO_STORE = { 'Cache-Control': 'no-store, max-age=0' }
 const DELETE_ORDER = ['BANK_RECEIPT', 'SALES_TAX_INVOICE', 'GDN_GATE_PASS', 'SALES_ORDER'] as const
 
-type Metrics = {
-  companyCode: string
+type ResetTotals = {
   deletedVouchers: number
+  deletedProducts: number
+  deletedCustomers: number
   resetCounters: number
+}
+
+type Metrics = ResetTotals & {
+  companyCode: string
   remainingVouchers: number
+  remainingProducts: number
+  remainingCustomers: number
   activeSequences: number
   stockCartons: number
   openingCartons: number
@@ -68,7 +75,13 @@ const resolveCompany = async (client: SupabaseClient, requestedCode: string) => 
   if (!code) throw new Error('Company not found')
   const prefix = code.toLowerCase()
   if (!/^[a-z][a-z0-9_]{0,19}$/.test(prefix)) throw new Error('Company code cannot be used for data tables')
-  return { code, prefix, ledger: `${prefix}_master_ledger`, products: `${prefix}_products` }
+  return {
+    code,
+    prefix,
+    ledger: `${prefix}_master_ledger`,
+    products: `${prefix}_products`,
+    customers: `${prefix}_customers`,
+  }
 }
 
 const sumCartons = (rows: any[], column: 'current_stock_ctns' | 'opening_stock_ctns') =>
@@ -79,12 +92,14 @@ const collectMetrics = async (
   code: string,
   ledger: string,
   products: string,
-  deletedVouchers: number,
-  resetCounters: number,
+  customers: string,
+  totals: ResetTotals,
   method: Metrics['method'],
   businessMode: string | null,
 ): Promise<Metrics> => {
   const remainingVouchers = await countRows(client, ledger)
+  const remainingProducts = await countRows(client, products)
+  const remainingCustomers = await countRows(client, customers)
 
   const productResult: any = await client.from(products).select('current_stock_ctns,opening_stock_ctns')
   check(productResult.error, 'Unable to verify product stock')
@@ -95,15 +110,23 @@ const collectMetrics = async (
   check(counterResult.error, 'Unable to verify document sequences')
   const activeSequences = (counterResult.data || []).filter((row: any) => Number(row.last_number || 0) > 0).length
 
-  if (remainingVouchers !== 0 || activeSequences !== 0) {
-    throw new Error('Reset verification failed: vouchers or document sequences still remain')
+  if (
+    remainingVouchers !== 0 ||
+    remainingProducts !== 0 ||
+    remainingCustomers !== 0 ||
+    activeSequences !== 0
+  ) {
+    throw new Error(
+      `Reset verification failed: vouchers ${remainingVouchers}, products ${remainingProducts}, customers ${remainingCustomers}, active sequences ${activeSequences} still remain`,
+    )
   }
 
   return {
     companyCode: code,
-    deletedVouchers,
-    resetCounters,
+    ...totals,
     remainingVouchers,
+    remainingProducts,
+    remainingCustomers,
     activeSequences,
     stockCartons,
     openingCartons,
@@ -112,36 +135,53 @@ const collectMetrics = async (
   }
 }
 
-const resetWithRpc = async (client: SupabaseClient, code: string, businessMode: string | null) => {
+const resetWithRpc = async (client: SupabaseClient, code: string, businessMode: string | null): Promise<ResetTotals> => {
   const args: Record<string, string> = { p_company_code: code }
   if (businessMode) args.p_business_mode = businessMode
   const { data, error } = await client.rpc('factory_reset_company', args)
   if (error) throw error
-  return Number((data as any)?.deleted_ledger_rows || 0)
+  const payload = (data || {}) as any
+  return {
+    deletedVouchers: Number(payload.deleted_ledger_rows || 0),
+    deletedProducts: Number(payload.deleted_products || 0),
+    deletedCustomers: Number(payload.deleted_customers || 0),
+    resetCounters: Number(payload.reset_counters || 0),
+  }
 }
 
-const resetWithRest = async (client: SupabaseClient, ledger: string, products: string, code: string, businessMode: string | null) => {
-  let deletedVouchers = 0
-  for (const voucherType of DELETE_ORDER) {
-    deletedVouchers += await countRows(client, ledger, voucherType)
-    const { error } = await client.from(ledger).delete().eq('voucher_type', voucherType)
-    check(error, `Unable to delete ${voucherType} vouchers`)
-  }
+type MasterTotals = Pick<ResetTotals, 'deletedProducts' | 'deletedCustomers' | 'resetCounters'>
 
-  const productResult: any = await client.from(products).select('id,opening_stock_ctns,pcs_per_carton')
-  check(productResult.error, 'Unable to read product opening balances')
-  for (const row of productResult.data || []) {
-    const opening = Number(row.opening_stock_ctns || 0)
-    const cartonsPerUnit = Number(row.pcs_per_carton || 0)
-    const { error } = await client
-      .from(products)
-      .update({
-        current_stock_ctns: opening,
-        current_stock_pcs: opening * Math.max(cartonsPerUnit, 1),
-      })
-      .eq('id', row.id)
-    check(error, 'Unable to restore product opening stock')
-  }
+// Delete every Product/FG and Customer row so reports and stock start from zero.
+// This also cleans the generated demo booker and resets document sequences.
+// It is intentionally idempotent so it can run after the RPC as a safety net
+// for databases still holding an older factory_reset_company that only reset
+// stock to opening balances instead of wiping master data.
+const wipeMasterData = async (
+  client: SupabaseClient,
+  customers: string,
+  products: string,
+  code: string,
+): Promise<MasterTotals> => {
+  const deletedCustomers = await countRows(client, customers)
+  const { error: customerError } = await client.from(customers).delete().not('id', 'is', null)
+  check(customerError, 'Unable to delete customers')
+
+  const deletedProducts = await countRows(client, products)
+  const { error: productError } = await client.from(products).delete().not('id', 'is', null)
+  check(productError, 'Unable to delete products')
+
+  const { error: demoUserError } = await client
+    .from('sys_users')
+    .delete()
+    .eq('company_code', code)
+    .eq('username', 'demo_booker')
+  check(demoUserError, 'Unable to remove demo user')
+
+  const { error: unlinkError } = await client
+    .from('sys_users')
+    .update({ linked_customer_id: null, linked_customer_ids: [] })
+    .eq('company_code', code)
+  check(unlinkError, 'Unable to clear customer links')
 
   const counterResult: any = await client
     .from('sys_counters')
@@ -156,6 +196,26 @@ const resetWithRest = async (client: SupabaseClient, ledger: string, products: s
     .eq('company_code', code)
   check(counterError, 'Unable to reset document sequences')
 
+  return { deletedProducts, deletedCustomers, resetCounters }
+}
+
+const resetWithRest = async (
+  client: SupabaseClient,
+  ledger: string,
+  products: string,
+  customers: string,
+  code: string,
+  businessMode: string | null,
+): Promise<ResetTotals> => {
+  let deletedVouchers = 0
+  for (const voucherType of DELETE_ORDER) {
+    deletedVouchers += await countRows(client, ledger, voucherType)
+    const { error } = await client.from(ledger).delete().eq('voucher_type', voucherType)
+    check(error, `Unable to delete ${voucherType} vouchers`)
+  }
+
+  const master = await wipeMasterData(client, customers, products, code)
+
   if (businessMode) {
     const { error: modeError } = await client
       .from('sys_companies')
@@ -164,7 +224,7 @@ const resetWithRest = async (client: SupabaseClient, ledger: string, products: s
     check(modeError, 'Unable to save business mode')
   }
 
-  return { deletedVouchers, resetCounters }
+  return { deletedVouchers, ...master }
 }
 
 export async function POST(request: NextRequest) {
@@ -202,24 +262,34 @@ export async function POST(request: NextRequest) {
 
     let metrics: Metrics
     let method: Metrics['method'] = 'rpc'
-    let deletedVouchers = 0
-    let resetCounters = 0
+    let totals: ResetTotals
     try {
-      deletedVouchers = await resetWithRpc(client, target.code, businessMode)
-      const { count: counterCount, error: countersError } = await client
-        .from('sys_counters')
-        .select('doc_key', { count: 'exact', head: true })
-        .eq('company_code', target.code)
-      check(countersError, 'Unable to read document sequences')
-      resetCounters = Number(counterCount || 0)
+      totals = await resetWithRpc(client, target.code, businessMode)
+      // Safety net: an older factory_reset_company may report success while
+      // only restoring stock to opening balances. Always guarantee master data
+      // (Products/FG + Customers) is fully wiped so no default/demo rows remain.
+      const master = await wipeMasterData(client, target.customers, target.products, target.code)
+      totals = {
+        deletedVouchers: totals.deletedVouchers,
+        deletedProducts: Math.max(totals.deletedProducts, master.deletedProducts),
+        deletedCustomers: Math.max(totals.deletedCustomers, master.deletedCustomers),
+        resetCounters: Math.max(totals.resetCounters, master.resetCounters),
+      }
     } catch {
       method = 'rest'
-      const fallback = await resetWithRest(client, target.ledger, target.products, target.code, businessMode)
-      deletedVouchers = fallback.deletedVouchers
-      resetCounters = fallback.resetCounters
+      totals = await resetWithRest(client, target.ledger, target.products, target.customers, target.code, businessMode)
     }
 
-    metrics = await collectMetrics(client, target.code, target.ledger, target.products, deletedVouchers, resetCounters, method, businessMode)
+    metrics = await collectMetrics(
+      client,
+      target.code,
+      target.ledger,
+      target.products,
+      target.customers,
+      totals,
+      method,
+      businessMode,
+    )
 
     return NextResponse.json(
       {

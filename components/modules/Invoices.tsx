@@ -1,11 +1,11 @@
 'use client'
 
 import React, { useEffect, useState } from 'react'
-import { Eye, Pencil, Plus, Printer, Trash2 } from 'lucide-react'
+import { Eye, Pencil, Printer, Trash2 } from 'lucide-react'
 import { deleteRow, insertRow, listRows, nextVoucher, updateRow } from '@/lib/api'
 import { amountInWords, calculateTotals } from '@/lib/calc'
 import { errorMessage, money, quantity, todayIso } from '@/lib/format'
-import { balanceDue, deliverableGdnRows, invoiceStatus, paidAmount, receiptsForInvoice } from '@/lib/pipeline'
+import { balanceDue, deliverableGdnRows, paidAmount, receiptsForInvoice } from '@/lib/pipeline'
 import { useRows } from '@/lib/useRows'
 import type { Customer, LedgerRow, LineItem } from '@/lib/types'
 import { lockReason, recordLocked } from '@/lib/guards'
@@ -13,7 +13,7 @@ import { hasPermission } from '@/lib/permissions'
 import { useApp } from '../AppProvider'
 import { NextStepButton, PipelineBreadcrumb } from '../Pipeline'
 import { PrintInvoiceRegistered, PrintInvoiceUnregistered } from '../print/Vouchers'
-import { Button, Card, Field, Modal, Notice } from '../Ui'
+import { Button, Card, Field, Modal, Notice, Stat } from '../Ui'
 
 export function Invoices() {
   const { session, tables, version, bump, showPrint, pipelineSeed, clearPipelineSeed } = useApp()
@@ -29,6 +29,7 @@ export function Invoices() {
   const [notice, setNotice] = useState('')
   const [viewing, setViewing] = useState<LedgerRow | null>(null)
   const [completed, setCompleted] = useState<LedgerRow | null>(null)
+  const [statusTab, setStatusTab] = useState<'pending' | 'cleared'>('pending')
 
   useEffect(() => {
     const seedGdn = pipelineSeed?.gdnNo
@@ -54,6 +55,14 @@ export function Invoices() {
     ? Number(customer.tax_rate_236g)
     : selectedGdn?.filer_status === 'Filer' ? 0.001 : 0.02
   const selectableGdns = deliverableGdnRows(ledger.rows)
+  const pendingInvoices = invoices.rows.filter((row) => balanceDue(ledger.rows, row) > 0)
+  const clearedInvoices = invoices.rows.filter((row) => balanceDue(ledger.rows, row) <= 0)
+  const visibleInvoices = statusTab === 'pending' ? pendingInvoices : clearedInvoices
+  const invoiceSummary = visibleInvoices.reduce((summary, row) => ({
+    net: summary.net + Number(row.net_invoice_total || 0),
+    received: summary.received + paidAmount(ledger.rows, row.voucher_no),
+    pending: summary.pending + balanceDue(ledger.rows, row),
+  }), { net: 0, received: 0, pending: 0 })
 
   const lines: LineItem[] = (selectedGdn?.line_items || []).map((item) => {
     const rate = registration === 'Unregister' ? Number(item.rate) : Number(item.rate)
@@ -81,7 +90,7 @@ export function Invoices() {
       : <PrintInvoiceUnregistered company={session.company} row={row} />)
   }
 
-  const openNew = () => { if (!canCreate) { setError('Permission denied: create invoice'); return } setEditing(null); setGdnNo(''); setDate(todayIso()); setError(''); setShowForm(true) }
+  const openBill = (gdn: LedgerRow) => { if (!canCreate) { setError('Permission denied: create invoice'); return } setEditing(null); setGdnNo(gdn.voucher_no); setDate(todayIso()); setError(''); setShowForm(true) }
 
   const openEdit = (row: LedgerRow) => {
     if (!canEdit) { setError('Permission denied: edit invoice'); return }
@@ -99,6 +108,9 @@ export function Invoices() {
     setError('')
     try {
       if (!selectedGdn) throw new Error('Select a GDN')
+      if (!editing && !selectableGdns.some((row) => row.voucher_no === selectedGdn.voucher_no)) {
+        throw new Error('Invoice can only be generated from a delivered, unbilled GDN')
+      }
       if (!lines.length) throw new Error('Selected GDN has no line items')
       const prefix = registration === 'Register' ? 'GST MLT-{SEQ}' : 'ST-{YYYY}-{SEQ}'
       const digits = registration === 'Register' ? 2 : 4
@@ -125,6 +137,7 @@ export function Invoices() {
         amount_before_236g: totals.amountBefore236g,
         advance_tax_236g: totals.advanceTax,
         net_invoice_total: totals.netTotal,
+        bank_receipt_amount: 0,
         amount_in_words: amountInWords(totals.netTotal),
         status: 'INVOICED' as const,
         created_by: session.user.username,
@@ -137,6 +150,7 @@ export function Invoices() {
 
       setCompleted(saved)
       setNotice(editing ? 'Invoice updated' : 'Sales tax invoice created')
+      setStatusTab('pending')
       setShowForm(false)
       bump()
       invoices.reload()
@@ -169,9 +183,8 @@ export function Invoices() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Sales Tax Invoices</h1>
-          <p className="text-xs text-slate-500">Section 23 invoices generated from dispatched GDNs.</p>
+          <p className="text-xs text-slate-500">Section 23 invoices can only be generated from a delivered, unbilled GDN.</p>
         </div>
-        {canCreate && <Button onClick={openNew}><Plus className="h-3.5 w-3.5" /> New invoice</Button>}
       </div>
       <PipelineBreadcrumb row={completed || viewing} ledger={ledger.rows} />
       {completed && !showForm && (
@@ -181,40 +194,91 @@ export function Invoices() {
       )}
       {(error || invoices.error) && <Notice type="error">{error || invoices.error}</Notice>}
       {notice && !showForm && <Notice type="success">{notice}</Notice>}
+      <Card
+        title="Delivered GDNs awaiting invoice"
+        subtitle="Generate the sales tax invoice from the delivered cartons; invoices are created unpaid."
+      >
+        {!selectableGdns.length ? (
+          <p className="text-xs text-slate-500">No delivered, unbilled GDNs. Dispatch a sales order first, then invoice it here.</p>
+        ) : (
+          <div className="grid gap-2 md:grid-cols-2">
+            {selectableGdns.map((gdn) => (
+              <div key={gdn.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="text-xs">
+                  <p className="font-bold text-blue-800">{gdn.voucher_no} · {gdn.customer_name}</p>
+                  <p className="mt-0.5 text-slate-600">
+                    SO {gdn.linked_so_no} · Delivered <strong className="text-blue-700">{quantity(gdn.total_cartons)}</strong> cartons · {gdn.voucher_date}
+                  </p>
+                </div>
+                {canCreate && <Button onClick={() => openBill(gdn)}>Generate invoice</Button>}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setStatusTab('pending')}
+          className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${statusTab === 'pending' ? 'border-amber-300 bg-amber-100 text-amber-900' : 'border-slate-200 bg-white text-slate-600'}`}
+        >
+          Pending / Partial Payment ({pendingInvoices.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setStatusTab('cleared')}
+          className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${statusTab === 'cleared' ? 'border-emerald-300 bg-emerald-100 text-emerald-900' : 'border-slate-200 bg-white text-slate-600'}`}
+        >
+          Normal / Cleared (Paid) ({clearedInvoices.length})
+        </button>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Stat label="Net total" value={money(invoiceSummary.net)} />
+        <Stat label="Received amount" value={money(invoiceSummary.received)} tone="green" />
+        <Stat label="Pending balance" value={money(invoiceSummary.pending)} tone="amber" />
+      </div>
       <Card>
         <div className="app-scroll overflow-x-auto">
           <table className="w-full min-w-[1000px] text-left text-xs">
             <thead className="table-head">
-              <tr><th className="px-3 py-2">Invoice No</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Customer</th><th className="px-3 py-2">Linked GDN</th><th className="px-3 py-2 text-right">Net total</th><th className="px-3 py-2 text-right">Paid</th><th className="px-3 py-2 text-right">Balance</th><th className="px-3 py-2">Status</th><th className="px-3 py-2" /></tr>
+              <tr><th className="px-3 py-2">Invoice No</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Customer</th><th className="px-3 py-2">Linked GDN</th><th className="px-3 py-2 text-right">Net total</th><th className="px-3 py-2 text-right">Received amount</th><th className="px-3 py-2 text-right">Pending balance</th><th className="px-3 py-2">Status</th><th className="px-3 py-2" /></tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {invoices.rows.map((row) => (
-                <tr key={row.id} className="table-row">
-                  <td className="px-3 py-2 font-bold text-blue-800">{row.voucher_no}{recordLocked(row, session.user, session.company) && <div><span className="rounded bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">Auto-Locked (&gt;3 Days)</span></div>}</td>
-                  <td className="px-3 py-2">{row.voucher_date}</td>
-                  <td className="px-3 py-2">{row.customer_name}</td>
-                  <td className="px-3 py-2">{row.linked_gdn_no}</td>
-                  <td className="px-3 py-2 text-right font-bold">{money(row.net_invoice_total)}</td>
-                  <td className="px-3 py-2 text-right">{money(paidAmount(ledger.rows, row.voucher_no))}</td>
-                  <td className="px-3 py-2 text-right font-bold text-amber-700">{money(balanceDue(ledger.rows, row))}</td>
-                  <td className="px-3 py-2">{invoiceStatus(ledger.rows, row)}</td>
-                  <td className="px-3 py-2 text-right">
-                    <div className="flex justify-end gap-1">
-                      <Button variant="ghost" onClick={() => setViewing(row)}><Eye className="h-3.5 w-3.5" /></Button>
-                      {canPrint && <Button variant="ghost" onClick={() => printInvoice(row)}><Printer className="h-3.5 w-3.5" /></Button>}
-                      {canEdit && <Button variant="ghost" onClick={() => openEdit(row)}><Pencil className="h-3.5 w-3.5" /></Button>}
-                      {canDelete && <Button variant="ghost" onClick={() => void remove(row)}><Trash2 className="h-3.5 w-3.5 text-red-600" /></Button>}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {visibleInvoices.map((row) => {
+                const outstanding = balanceDue(ledger.rows, row)
+                return (
+                  <tr key={row.id} className="table-row">
+                    <td className="px-3 py-2 font-bold text-blue-800">{row.voucher_no}{recordLocked(row, session.user, session.company) && <div><span className="rounded bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">Auto-Locked (&gt;3 Days)</span></div>}</td>
+                    <td className="px-3 py-2">{row.voucher_date}</td>
+                    <td className="px-3 py-2">{row.customer_name}</td>
+                    <td className="px-3 py-2">{row.linked_gdn_no}</td>
+                    <td className="px-3 py-2 text-right font-bold">{money(row.net_invoice_total)}</td>
+                    <td className="px-3 py-2 text-right text-emerald-700">{money(paidAmount(ledger.rows, row.voucher_no))}</td>
+                    <td className="px-3 py-2 text-right font-bold text-amber-700">{money(outstanding)}</td>
+                    <td className="px-3 py-2">
+                      {outstanding > 0
+                        ? <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Pending / Partial Payment</span>
+                        : <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">Normal / Cleared (Paid)</span>}
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <div className="flex justify-end gap-1">
+                        <Button variant="ghost" onClick={() => setViewing(row)}><Eye className="h-3.5 w-3.5" /></Button>
+                        {canPrint && <Button variant="ghost" onClick={() => printInvoice(row)}><Printer className="h-3.5 w-3.5" /></Button>}
+                        {canEdit && <Button variant="ghost" onClick={() => openEdit(row)}><Pencil className="h-3.5 w-3.5" /></Button>}
+                        {canDelete && <Button variant="ghost" onClick={() => void remove(row)}><Trash2 className="h-3.5 w-3.5 text-red-600" /></Button>}
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+              {!visibleInvoices.length && <tr><td colSpan={9} className="px-3 py-6 text-center text-slate-500">No invoices in this view.</td></tr>}
             </tbody>
           </table>
         </div>
       </Card>
 
       {showForm && (
-        <Modal title={editing ? `Edit ${editing.voucher_no}` : 'New sales tax invoice'} onClose={() => setShowForm(false)} wide>
+        <Modal title={editing ? `Edit ${editing.voucher_no}` : `Invoice against ${selectedGdn?.voucher_no || 'GDN'}`} onClose={() => setShowForm(false)} wide>
           <div className="space-y-4">
             {error && <Notice type="error">{error}</Notice>}
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">

@@ -7,6 +7,7 @@ import { computeAging } from '@/lib/aging'
 import { callRpcRows, listRows } from '@/lib/api'
 import { downloadCsv } from '@/lib/csv'
 import { money, quantity } from '@/lib/format'
+import { soProgress } from '@/lib/pipeline'
 import { useRows } from '@/lib/useRows'
 import type { Customer, LedgerRow, Product } from '@/lib/types'
 import { useApp } from '../AppProvider'
@@ -22,6 +23,31 @@ function AgentReportPrint({ rows }: { rows: AgentReportRow[] }) {
         <thead className="table-head"><tr><th className="px-2 py-2">Booker / Agent</th><th className="px-2 py-2">Customer</th><th className="px-2 py-2">Bank Account</th><th className="px-2 py-2 text-right">Orders</th><th className="px-2 py-2 text-right">Ordered Cartons</th><th className="px-2 py-2 text-right">Delivered Cartons</th><th className="px-2 py-2 text-right">Invoiced</th><th className="px-2 py-2 text-right">Received</th><th className="px-2 py-2 text-right">Receivables</th></tr></thead>
         <tbody className="divide-y divide-slate-100">
           {rows.map((row, index) => <tr key={`${row.booker}-${row.customer}-${index}`} className="table-row"><td className="px-2 py-2">{row.booker}</td><td className="px-2 py-2">{row.customer}</td><td className="px-2 py-2">{row.bankAccount || '—'}</td><td className="px-2 py-2 text-right">{row.orders}</td><td className="px-2 py-2 text-right">{quantity(row.orderedCartons)}</td><td className="px-2 py-2 text-right">{quantity(row.cartons)}</td><td className="px-2 py-2 text-right">{money(row.invoiced)}</td><td className="px-2 py-2 text-right">{money(row.received)}</td><td className="px-2 py-2 text-right font-bold">{money(row.receivables)}</td></tr>)}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function PendingBacklogPrint({ rows }: { rows: Array<{ order: LedgerRow; progress: { ordered: number; delivered: number; pending: number } }> }) {
+  return (
+    <div className="voucher">
+      <div className="voucher-title">PENDING ORDER BACKLOG</div>
+      <table className="mt-3 w-full text-left text-xs">
+        <thead className="table-head"><tr><th className="px-2 py-2">Order No</th><th className="px-2 py-2">Date</th><th className="px-2 py-2">Customer</th><th className="px-2 py-2">Booker</th><th className="px-2 py-2 text-right">Ordered</th><th className="px-2 py-2 text-right">Delivered</th><th className="px-2 py-2 text-right">Pending</th><th className="px-2 py-2">Status</th></tr></thead>
+        <tbody className="divide-y divide-slate-100">
+          {rows.map(({ order, progress }) => (
+            <tr key={order.id} className="table-row">
+              <td className="px-2 py-2">{order.voucher_no}</td>
+              <td className="px-2 py-2">{order.voucher_date}</td>
+              <td className="px-2 py-2">{order.customer_name}</td>
+              <td className="px-2 py-2">{order.booked_by_name || '—'}</td>
+              <td className="px-2 py-2 text-right">{quantity(progress.ordered)}</td>
+              <td className="px-2 py-2 text-right">{quantity(progress.delivered)}</td>
+              <td className="px-2 py-2 text-right font-bold">{quantity(progress.pending)}</td>
+              <td className="px-2 py-2">{order.status}</td>
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>
@@ -97,6 +123,16 @@ export function Reports() {
   const exportAgentCsv = () => downloadCsv('booker_agent_wise_sales_report.csv', [
     ['booker_agent', 'customer', 'bank_account_no', 'orders', 'ordered_cartons', 'delivered_cartons', 'invoiced', 'received', 'receivables'],
     ...agentRows.map((row) => [row.booker, row.customer, row.bankAccount, row.orders, row.orderedCartons, row.cartons, row.invoiced, row.received, row.receivables]),
+  ])
+
+  const backlogRows = ledger.rows
+    .filter((row) => row.voucher_type === 'SALES_ORDER')
+    .map((order) => ({ order, progress: soProgress(ledger.rows, order) }))
+    .filter((entry) => entry.progress.pending > 0)
+
+  const exportBacklogCsv = () => downloadCsv('pending_order_backlog.csv', [
+    ['order_no', 'date', 'customer', 'booker', 'status', 'ordered_cartons', 'delivered_cartons', 'pending_cartons', 'order_value'],
+    ...backlogRows.map(({ order, progress }) => [order.voucher_no, order.voucher_date, order.customer_name, order.booked_by_name || '', order.status, progress.ordered, progress.delivered, progress.pending, order.net_invoice_total]),
   ])
 
   const exportCsv = () => downloadCsv('company_master_ledger.csv', [
@@ -176,6 +212,36 @@ export function Reports() {
           </div>
         </Card>
       </div>
+
+      <Card
+        title="Pending Order Backlog"
+        subtitle="Open sales orders with undelivered cartons — synced with GDN dispatch and FG stock"
+        actions={<div className="flex gap-2">
+          <Button variant="secondary" onClick={exportBacklogCsv}><Download className="h-3.5 w-3.5" /> CSV</Button>
+          <Button variant="secondary" onClick={() => showPrint(<PendingBacklogPrint rows={backlogRows} />)}><Printer className="h-3.5 w-3.5" /> Print</Button>
+        </div>}
+      >
+        <div className="app-scroll overflow-x-auto">
+          <table className="w-full min-w-[820px] text-left text-xs">
+            <thead className="table-head"><tr><th className="px-2 py-2">Order No</th><th className="px-2 py-2">Date</th><th className="px-2 py-2">Customer</th><th className="px-2 py-2">Booker</th><th className="px-2 py-2 text-right">Ordered</th><th className="px-2 py-2 text-right">Delivered</th><th className="px-2 py-2 text-right">Pending</th><th className="px-2 py-2">Status</th></tr></thead>
+            <tbody className="divide-y divide-slate-100">
+              {backlogRows.map(({ order, progress }) => (
+                <tr key={order.id} className="table-row">
+                  <td className="px-2 py-2 font-bold text-blue-800">{order.voucher_no}</td>
+                  <td className="px-2 py-2">{order.voucher_date}</td>
+                  <td className="px-2 py-2">{order.customer_name}</td>
+                  <td className="px-2 py-2">{order.booked_by_name || '—'}</td>
+                  <td className="px-2 py-2 text-right">{quantity(progress.ordered)}</td>
+                  <td className="px-2 py-2 text-right">{quantity(progress.delivered)}</td>
+                  <td className="px-2 py-2 text-right font-bold text-blue-700">{quantity(progress.pending)}</td>
+                  <td className="px-2 py-2">{order.status}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!backlogRows.length && <p className="p-6 text-center text-xs text-slate-500">No pending order backlog.</p>}
+        </div>
+      </Card>
 
       <Card title="Booker / Agent-Wise Sales & Customer Report" subtitle="Delivered cartons, invoiced value, receipts and receivables grouped by booker and customer" actions={<div className="flex flex-wrap gap-2">
         <input className="field-input" type="date" aria-label="From date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} />

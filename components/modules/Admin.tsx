@@ -18,7 +18,7 @@ import { Button, Card, Field, Modal, Notice, Toast } from '../Ui'
 
 
 const roles: Role[] = ['COMPANY_ADMIN', 'CUSTOMER', 'STORE_FG', 'ACCOUNTS', 'SUPER_ADMIN']
-const FACTORY_RESET_SUCCESS = 'Factory Reset Completed — All vouchers cleared and stock restored to opening balances'
+const FACTORY_RESET_SUCCESS = 'Factory Reset Completed — Transactions, Products/FG stock, and Customers wiped'
 
 const randomCredential = (length: number) => {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -429,19 +429,20 @@ export function Admin() {
     const targetCode = String(resetTarget.company_code).toUpperCase()
     const ledger = `${targetCode.toLowerCase()}_master_ledger`
     const products = `${targetCode.toLowerCase()}_products`
+    const customers = `${targetCode.toLowerCase()}_customers`
     if (!isSuper) { setError('Only SUPER_ADMIN can run a factory reset'); return }
     if (resetCode.trim().toUpperCase() !== targetCode) { setError(`Type the exact company code ${targetCode} to confirm factory reset`); return }
     setError(''); setNotice(''); setResetToast(null); setBusy(true)
     setResetProgress({ percent: 15, message: `Verifying Super Admin authorization & company schema (${targetCode})...` })
     const timers = [
       window.setTimeout(() => setResetProgress({ percent: 45, message: `Clearing ${ledger} vouchers & transactions...` }), 600),
-      window.setTimeout(() => setResetProgress({ percent: 75, message: `Restoring ${products} stock to opening balances & resetting sys_counters...` }), 1500),
+      window.setTimeout(() => setResetProgress({ percent: 75, message: `Wiping ${products} (Products/FG) & ${customers} and resetting sys_counters...` }), 1500),
     ]
     try {
       const result = await factoryResetCompany(targetCode, resetBusinessMode)
       timers.forEach((timer) => window.clearTimeout(timer))
-      setResetProgress({ percent: 100, message: 'Supabase tables updated & verified!' })
-      const details = `Vouchers 0 (${result.deletedVouchers} removed) · Active sequences 0 (${result.resetCounters} reset) · Stock ${result.stockCartons} / ${result.openingCartons} cartons at opening balance · FG template refreshed for ${businessModeLabel(resetBusinessMode)}`
+      setResetProgress({ percent: 100, message: 'Supabase tables wiped & verified!' })
+      const details = `Vouchers 0 (${result.deletedVouchers} removed) · Products/FG 0 (${result.deletedProducts} removed) · Customers 0 (${result.deletedCustomers} removed) · Active sequences 0 (${result.resetCounters} reset) · Business mode ${businessModeLabel(resetBusinessMode)}`
       const success = `${FACTORY_RESET_SUCCESS} — ${details}`
       setNotice(success)
       setResetToast({ type: 'success', message: success })

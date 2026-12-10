@@ -25,6 +25,7 @@ import { CustomerPortal } from './customer/CustomerPortal'
 import { FounderPlaybook } from './FounderPlaybook'
 import { UserGuide } from './UserGuide'
 import { Button, Field, Modal, Notice } from './Ui'
+import { SyncStatusBar } from './SyncStatusBar'
 import { Admin } from './modules/Admin'
 import { Customers } from './modules/Customers'
 import { Dashboard } from './modules/Dashboard'
@@ -142,6 +143,7 @@ export function AppShell() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <SyncStatusBar />
             <div className="hidden text-right md:block">
               <p className="text-xs font-semibold text-cyan-50">{session.user.username}</p>
               <p className="text-[10px] text-cyan-400/80">{session.user.role}</p>

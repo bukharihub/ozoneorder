@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { authenticate, companyTables, listRows, signOut } from '@/lib/api'
 import { clearSession, getSession, saveSession } from '@/lib/session'
+import { startSyncEngine } from '@/lib/sync'
 import type { AppPage, PipelineSeed, Session, SessionCompany } from '@/lib/types'
 
 interface AppContextValue {
@@ -45,6 +46,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('afterprint', handler)
     return () => window.removeEventListener('afterprint', handler)
   }, [])
+
+  useEffect(() => {
+    if (!session) return
+    startSyncEngine()
+  }, [session?.company.company_code])
 
   const login = useCallback(async (companyCode: string, username: string, password: string) => {
     const next = await authenticate(companyCode, username, password)

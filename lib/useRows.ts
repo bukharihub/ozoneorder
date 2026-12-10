@@ -25,5 +25,15 @@ export function useRows<T>(loader: () => Promise<T[]>, deps: any[]) {
     void reload()
   }, [reload])
 
+  useEffect(() => {
+    const refresh = () => { void reload() }
+    window.addEventListener('ozone-sync-complete', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      window.removeEventListener('ozone-sync-complete', refresh)
+      window.removeEventListener('online', refresh)
+    }
+  }, [reload])
+
   return { rows, setRows, loading, error, reload }
 }

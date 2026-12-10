@@ -1,4 +1,4 @@
-import type { Session } from './types'
+﻿import type { Session } from './types'
 
 const SESSION_KEY = 'ozone_session'
 const TOKEN_KEY = 'ozone_session_token'
@@ -22,4 +22,9 @@ export const saveSession = (session: Session) => {
 export const clearSession = () => {
   window.localStorage.removeItem(SESSION_KEY)
   window.localStorage.removeItem(TOKEN_KEY)
+}
+
+export const getSessionToken = () => {
+  if (typeof window === 'undefined') return null
+  return window.localStorage.getItem(TOKEN_KEY)
 }

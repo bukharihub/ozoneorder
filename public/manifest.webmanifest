@@ -1,0 +1,7 @@
+﻿name: Ozone ERP
+short_name: Ozone ERP
+start_url: /
+display: standalone
+background_color: "#020617"
+theme_color: "#020617"
+description: Offline-first Ozone Enterprise ERP

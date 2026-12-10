@@ -57,8 +57,9 @@ function loadOfflineScreen(win, detail) {
 
 function loadApp(win) {
   win.setTitle(APP_NAME);
-  win.loadURL(APP_URL).catch((error) => {
-    loadOfflineScreen(win, error && error.message ? error.message : 'Unable to reach the ERP server.');
+  win.loadURL(APP_URL).catch(() => {
+    // Initial navigation failures are handled by the did-fail-load guard, which
+    // only shows the offline screen before the app has ever loaded successfully.
   });
 }
 
@@ -116,6 +117,8 @@ function createWindow() {
   });
   win.removeMenu();
 
+  let appLoaded = false;
+
   win.on('page-title-updated', (event) => {
     event.preventDefault();
     win.setTitle(APP_NAME);
@@ -124,6 +127,10 @@ function createWindow() {
   win.once('ready-to-show', () => {
     win.maximize();
     win.show();
+  });
+
+  win.webContents.on('did-finish-load', () => {
+    if (isAppUrl(win.webContents.getURL())) appLoaded = true;
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -159,6 +166,10 @@ function createWindow() {
 
   win.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3 || !validatedURL || validatedURL.startsWith('data:')) return;
+    // Never replace a working session with the offline screen. Only block if the
+    // very first load failed (no cached shell available). Mid-session offline use
+    // continues from the service-worker/Chromium cache.
+    if (appLoaded) return;
     loadOfflineScreen(win, `${errorDescription || 'Connection failed'} (error ${errorCode})`);
   });
 

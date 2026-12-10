@@ -1,25 +1,29 @@
-## FEATURE UPGRADE: BULK & FULL CUSTOMER SELECTION WITH AUTO-GROUPED ORDERING QUEUE (REGISTERED FIRST, THEN UNREGISTERED) & LIVE FG STOCK GUARD
+Implement a complete **Offline-First Sync Architecture** with **First-In-First-Out (FIFO) Conflict Protection** for the Ozone ERP project (`https://ozoneorder.vercel.app`) and its Electron Windows desktop wrapper (`D:\OZONEORDER`), then deploy to Vercel and rebuild the `Ozone-ERP-Setup.exe` installer.
 
-Upgrade the Customer / Distributor Ordering Portal (`role === 'CUSTOMER'`) to implement exact **Bulk Selection** and **Full Selection** with zero mixing between Registered and Unregistered product catalogs:
+### 1. Offline-First Local Caching & Queueing (Web + Electron)
+- **Offline UI & Data Cache:** Configure a robust client-side offline storage layer (using IndexedDB / Dexie.js or local storage queue alongside service worker / Electron caching) so that if the internet disconnects for hours or days, the desktop application does **not** get stuck on an offline error screen—users can continue viewing cached master data (Products/FG, Customers) and creating/editing transactions (Sales Orders, GDNs, Invoices, Bank Receipts) uninterrupted.
+- **Persistent Outbox Queue:** Every offline create/update operation must be saved sequentially in a local persistent **Sync Queue** tagged with `company_code`, `record_id`, `operation_type`, `base_updated_at` (the version/timestamp the user originally loaded), and `queued_at` timestamp.
+- **Live Status Indicator:** Display a clear, non-intrusive status badge in the top bar showing **Online (Synced)**, **Offline (Saved Locally - X Pending)**, or **Syncing...**.
 
-### 1. Step 1 — Bulk Selection & Full Selection (`Checkboxes` + `Select All` / `Clear`)
-- When a Distributor/Booker logs in (e.g., `MUJEEB BAHI` with 15 linked customers), display all customers from `user.linked_customer_ids` in a clean selection table/grid with:
-  - Individual **Checkboxes** so the user can pick any subset (e.g., 3 or 5 customers out of 15).
-  - Prominent **"Select All ({Total})"** (Full Selection) and **"Clear Selection"** buttons.
-  - Clear **`Registered`** vs **`Unregistered`** status badges on every customer row.
-- **Smart Auto-Ordering by Registration Type (Zero Mixing):**
-  - When the user clicks **"Proceed with Selected Customers ([N]) ➔"**, automatically sort the selected queue so **all `Register` customers come first**, followed by **all `Unregister` customers** (while showing a clear queue bar: `Registered Group (1 of 2) ➔ Registered Group (2 of 2) ➔ Unregistered Group (3 of 3)`). This guarantees the user finishes all Registered product orders cleanly before switching to Unregistered product orders without any confusion or mixing.
+### 2. Automatic Bi-Directional Sync Upon Reconnection
+- **Auto-Sync Trigger:** Automatically detect when internet connectivity returns (`online` event + periodic Supabase heartbeat check) and immediately process the pending local Sync Queue in strict chronological order without requiring a manual page refresh.
+- **Pull Latest Data:** After pushing queued changes, automatically fetch the latest company-isolated data from Supabase so all multi-location PCs stay 100% up to date.
 
-### 2. Step 2 — Customer-by-Customer Order Entry & Live FG Stock Restriction
-- Step through the sorted queue one customer at a time (`Customer {i} of {N}: {Business Name} — [{Register / Unregister}]`).
-- Dynamically load **only** `REGISTERED` products when the active customer is `Register`, and **only** `UNREGISTERED` products when the active customer is `Unregister`.
-- **Live FG Stock Display & Hard Limit (`+ / -` Controls):**
-  - Show real-time available Finished Goods stock (`FG Stock: {remaining_ctns} Ctns`, subtracting any cartons already reserved for earlier customers in the current batch).
-  - Strictly block `+` and numeric input from exceeding available `FG Stock` (`ordered_ctns <= remaining_ctns`), and disable out-of-stock items.
-- Clicking **"Save & Next Customer ➔"** saves that customer's line items in the batch queue and automatically loads the next selected customer.
+### 3. First-In-First-Out (FIFO) Conflict Resolution (No Overwriting)
+- **Strict Server-Wins / First-Commit-Wins Rule:** Before applying any queued offline update to an existing record (especially **Sales Orders** and **Invoices**), compare the record's current `updated_at` / version in Supabase against the `base_updated_at` captured when the offline user edited it.
+- **Block Stale Overwrites & Alert User:**
+  - If another location already updated that same Sales Order or Invoice online while this PC was offline, **do NOT overwrite** the newer server record and **do NOT create duplicate records**.
+  - Mark that specific queued item as a **Conflict**, keep the server's newer data intact, and show a clear alert/notification to the user: *"Conflict Detected: This Sales Order/Invoice was already updated by another user/location while you were offline. Your offline edit was not applied to prevent overwriting. Please contact your Administrator."*
+  - Provide a **Sync Log / Conflict Viewer** in the UI so users or admins can review any rejected/conflicted offline entries.
 
-### 3. Step 3 — Final Review & Separate Individual Sales Order Submission
-- On the final review screen, display each selected customer in its own separate summary card (`Customer Name`, `Register/Unregister`, `Items`, `Total Cartons`).
-- Clicking **"Submit All [N] Customer Orders"** creates **separate, individual `SALES_ORDER` records (`SO-xxx`)** in `{code}_master_ledger`—one per customer, each tagged with `booked_by_user_id` & `booked_by_name`—and displays a confirmation list showing every generated `SO-xxx` number alongside its Customer Name, with a direct button to **"Track My Orders"**.
+### 4. Electron Desktop Wrapper Updates (`electron/main.js`)
+- Update `electron/main.js` so that if the app starts offline or loses connection mid-session, it seamlessly serves/retains the loaded web app with local offline storage active instead of replacing the screen with a blocking offline retry page.
+- Ensure persistent storage (`userData` / IndexedDB / Service Worker cache) is preserved across desktop app restarts.
 
-Verify `npm run lint` and `npm run build` pass, and deploy to Vercel (`https://vercel.app`).
+### 5. Database / SQL Migration (if needed)
+- If `updated_at` columns or version triggers are missing on core tables (`sales_orders`, `invoices`, `gdns`, etc.) in Supabase, create a clean, trigger-safe SQL migration file inside `supabase/erp/` (e.g., `17_offline_sync_versioning.sql`) and list it clearly if it needs to be run in Supabase SQL Editor.
+
+### 6. Build, Deploy to Vercel & Rebuild `Setup.exe`
+1. Run `npm run build` (and typecheck) to verify there are zero TypeScript or build errors.
+2. Commit all changes (`feat: add offline-first auto-sync and FIFO conflict protection`) and push to the main Git branch (`master`/`main`) so **Vercel (`https://ozoneorder.vercel.app`)** automatically deploys the update.
+3. Run `npm run electron:build` to generate the updated Windows installer at `D:\OZONEORDER\dist-electron\Ozone-ERP-Setup.exe`.

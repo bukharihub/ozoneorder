@@ -51,6 +51,7 @@ const lockedEnv = {
 const env = {
   ...process.env,
   ...lockedEnv,
+  OZONE_EXPORT: '1',
   NEXT_PUBLIC_SUPABASE_URL: supabaseUrl,
   NEXT_PUBLIC_SUPABASE_ANON_KEY: supabaseKey,
   VITE_LOCKED_COMPANY_CODE: companyCode,

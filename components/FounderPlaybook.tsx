@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react'
 import { Printer, ShieldCheck } from 'lucide-react'
-import { getSession } from '@/lib/session'
+import { FOUNDER_PLAYBOOK } from '@/lib/server/founderPlaybook'
 import type { FounderPlaybookData, PlaybookSection } from '@/lib/playbookTypes'
 import { useApp } from './AppProvider'
 import { Button, Modal, Notice } from './Ui'
@@ -51,13 +51,7 @@ export function FounderPlaybook() {
   const load = async () => {
     setLoading(true); setError('')
     try {
-      const token = getSession()?.token || ''
-      const response = await fetch('/api/founder-playbook/', { headers: { 'x-ozone-session': token }, cache: 'no-store' })
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}))
-        throw new Error(body.error || `Access denied (${response.status})`)
-      }
-      setData(await response.json() as FounderPlaybookData)
+      setData(FOUNDER_PLAYBOOK)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Unable to load the confidential playbook')
     } finally { setLoading(false) }

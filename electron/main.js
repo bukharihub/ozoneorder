@@ -1,6 +1,7 @@
-const { app, BrowserWindow, Menu, shell } = require('electron');
+const { app, BrowserWindow, Menu, shell, protocol, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 
 const APP_NAME = 'Ozone ERP';
 const DEVELOPER_NAME = 'Syed Shoaib Ali Shah Bukhari (Bukharihub)';
@@ -8,8 +9,38 @@ const COPYRIGHT = 'Ac 2026 Syed Shoaib Ali Shah Bukhari (Bukharihub). All Rights
 const PRODUCTION_URL = 'https://ozoneorder.vercel.app';
 const DEVELOPMENT_URL = 'http://localhost:3000';
 
+// The packaged desktop app serves the pre-rendered Next.js export that is
+// bundled inside the installer. This makes startup completely independent of
+// the network: the UI always opens, and Supabase calls simply fail/timeout
+// while offline until connectivity returns.
+const APP_SCHEME = 'ozone';
+const APP_HOST = 'local';
+const LOCAL_APP_URL = `${APP_SCHEME}://${APP_HOST}/index.html`;
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: APP_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
+
+function resolveStaticDir() {
+  const packaged = path.join(process.resourcesPath, 'web');
+  if (app.isPackaged && fs.existsSync(path.join(packaged, 'index.html'))) return packaged;
+  const local = path.join(__dirname, '..', 'out');
+  if (fs.existsSync(path.join(local, 'index.html'))) return local;
+  return null;
+}
+
 function resolveAppUrl() {
-  if (app.isPackaged) return PRODUCTION_URL;
+  if (app.isPackaged) return LOCAL_APP_URL;
+  if (resolveStaticDir() && process.env.OZONE_USE_STATIC === '1') return LOCAL_APP_URL;
   const candidate = process.env.OZONE_DEV_URL || DEVELOPMENT_URL;
   try {
     const parsed = new URL(candidate);
@@ -45,34 +76,65 @@ function isAppUrl(target) {
   }
 }
 
-function offlinePage(detail) {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(APP_NAME)}</title><style>
-    *{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#020617;color:#e2e8f0;font-family:Segoe UI,Arial,sans-serif}
-    main{width:min(620px,90vw);padding:36px;border:1px solid #22d3ee55;border-radius:20px;background:#0f172a;text-align:center;box-shadow:0 24px 80px #0008}
-    .mark{width:56px;height:56px;margin:0 auto 18px;display:flex;align-items:center;justify-content:center;border:1px solid #22d3ee66;border-radius:16px;color:#67e8f9;font-size:24px;font-weight:800}
-    h1{margin:0 0 10px;color:#a5f3fc;font-size:24px}p{line-height:1.7;color:#cbd5e1;font-size:14px}.detail{margin-top:16px;padding:12px;border-radius:10px;background:#020617;color:#fda4af;font-family:Consolas,monospace;font-size:12px;word-break:break-word}
-    button{margin-top:22px;padding:12px 26px;border:0;border-radius:10px;background:#06b6d4;color:#020617;font-weight:800;font-size:13px;cursor:pointer}button:hover{background:#22d3ee}
-    .brand{margin-top:22px;padding-top:16px;border-top:1px solid #22d3ee22;color:#94a3b8;font-size:11px}.brand strong{color:#67e8f9}
-  </style></head><body><main><div class="mark">OZ</div>
-    <h1>Ozone ERP is offline</h1>
-    <p>We could not reach the ERP server. Check your internet connection, then retry.</p>
-    <p class="detail">${escapeHtml(detail || 'No response from the server.')}</p>
-    <button type="button" onclick="window.location.replace(${JSON.stringify(PRODUCTION_URL)})">Retry Connection</button>
-    <p class="brand">Engineered &amp; Developed by <strong>${escapeHtml(DEVELOPER_NAME)}</strong><br />${escapeHtml(COPYRIGHT)}</p>
-  </main></body></html>`;
-}
+function registerLocalProtocol() {
+  const root = resolveStaticDir();
+  if (!root) return false;
+  console.log('[ozone] registering local protocol root', root);
 
-function loadOfflineScreen(win, detail) {
-  if (!win || win.isDestroyed()) return;
-  win.setTitle(APP_NAME);
-  win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(offlinePage(detail))}`);
+  const rootPrefix = path.resolve(root) + path.sep;
+
+  protocol.handle(APP_SCHEME, async (request) => {
+    console.log('[ozone] local protocol request', request.url);
+    try {
+
+      const url = new URL(request.url);
+      let relative = decodeURIComponent(url.pathname).replace(/^[/\\]+/, '');
+      if (!relative) relative = 'index.html';
+
+      let filePath = path.resolve(root, relative);
+      if (filePath !== path.resolve(root) && !filePath.startsWith(rootPrefix)) {
+        return new Response('Not found', { status: 404 });
+      }
+
+      let exists = false;
+      try {
+        exists = fs.existsSync(filePath) && fs.statSync(filePath).isFile();
+      } catch (error) {
+        exists = false;
+      }
+
+      if (!exists) {
+        // Single-page export: unknown extension-less paths fall back to the
+        // app shell so client-side state navigation keeps working.
+        if (!path.extname(relative)) {
+          filePath = path.join(root, 'index.html');
+        } else {
+          return new Response('Not found', { status: 404 });
+        }
+      }
+
+      return net.fetch(pathToFileURL(filePath).toString());
+    } catch (error) {
+      console.error('[ozone] local protocol error', request.url, error);
+      return new Response('Not found', { status: 404 });
+    }
+  });
+
+  console.log('[ozone] protocol handled?', protocol.isProtocolHandled(APP_SCHEME));
+  return true;
 }
 
 function loadApp(win) {
   win.setTitle(APP_NAME);
   win.loadURL(APP_URL).catch(() => {
-    // Initial navigation failures are handled by the did-fail-load guard, which
-    // only shows the offline screen before the app has ever loaded successfully.
+    // Never surface a blocking offline screen. The bundled app shell is local,
+    // so a failure here means the build is missing; retry once with the
+    // bundled index when available instead of falling back to a network page.
+    console.error('[ozone] app:// load failed', APP_URL);
+    const root = resolveStaticDir();
+    if (!win.isDestroyed() && root) {
+      win.loadFile(path.join(root, 'index.html')).catch(() => {});
+    }
   });
 }
 
@@ -130,8 +192,6 @@ function createWindow() {
   });
   win.removeMenu();
 
-  let appLoaded = false;
-
   win.on('page-title-updated', (event) => {
     event.preventDefault();
     win.setTitle(APP_NAME);
@@ -140,10 +200,6 @@ function createWindow() {
   win.once('ready-to-show', () => {
     win.maximize();
     win.show();
-  });
-
-  win.webContents.on('did-finish-load', () => {
-    if (isAppUrl(win.webContents.getURL())) appLoaded = true;
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -179,11 +235,10 @@ function createWindow() {
 
   win.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3 || !validatedURL || validatedURL.startsWith('data:')) return;
-    // Never replace a working session with the offline screen. Only block if the
-    // very first load failed (no cached shell available). Mid-session offline use
-    // continues from the service-worker/Chromium cache.
-    if (appLoaded) return;
-    loadOfflineScreen(win, `${errorDescription || 'Connection failed'} (error ${errorCode})`);
+    // The UI is bundled locally, so network failures must never replace the
+    // running ERP. Any transient failure is left to the app's own offline
+    // sync badge instead of a blocking "Ozone ERP is offline" page.
+    console.warn(`[ozone] did-fail-load ignored: ${errorDescription || errorCode} (${validatedURL})`);
   });
 
   win.webContents.on('before-input-event', (event, input) => {
@@ -211,6 +266,10 @@ if (!hasSingleInstanceLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.ozone.enterprise');
     Menu.setApplicationMenu(null);
+
+    if (app.isPackaged || process.env.OZONE_USE_STATIC === '1') {
+      registerLocalProtocol();
+    }
 
     const expired = readExpiredLicense();
     if (expired) {

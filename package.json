@@ -11,11 +11,12 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:static": "node scripts/build-static.cjs",
     "start": "next start",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "electron:dev": "electron electron/main.js",
-    "electron:build": "electron-builder --win",
+    "electron:build": "node scripts/build-electron.cjs",
     "electron:build:company": "node scripts/build-company.cjs",
     "dist": "electron-builder --win",
     "dist:win": "electron-builder --win"
@@ -27,6 +28,15 @@
     "directories": {
       "output": "dist-electron"
     },
+    "extraResources": [
+      {
+        "from": "out",
+        "to": "web",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
     "files": [
       "electron/**/*",
       "package.json",

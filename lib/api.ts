@@ -360,38 +360,10 @@ export const nextVoucher = async (prefix: string, digits = 4): Promise<string> =
   }
 }
 
-export interface FactoryResetResult {
-  success: boolean
-  companyCode: string
-  deletedVouchers: number
-  deletedProducts: number
-  deletedCustomers: number
-  resetCounters: number
-  remainingVouchers: number
-  remainingProducts: number
-  remainingCustomers: number
-  activeSequences: number
-  stockCartons: number
-  openingCartons: number
-  method: 'rpc' | 'rest'
-  businessMode?: string
-  message: string
-}
+export type { FactoryResetResult } from './factoryResetClient'
 
-export const factoryResetCompany = async (companyCode: string, businessMode?: BusinessMode | string): Promise<FactoryResetResult> => {
-  const token = getSession()?.token
-  if (!token) throw new Error('Session expired')
-
-  const response = await fetch('/api/admin/factory-reset/', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-ozone-session': token },
-    body: JSON.stringify({ companyCode, businessMode }),
-    cache: 'no-store',
-  })
-  const payload: any = await response.json().catch(() => ({}))
-  if (!response.ok || payload?.success !== true) {
-    throw new Error(payload?.error || `Factory reset failed (${response.status})`)
-  }
-  return payload as FactoryResetResult
+export const factoryResetCompany = async (companyCode: string, businessMode?: BusinessMode | string) => {
+  const { factoryResetCompanyDirect } = await import('./factoryResetClient')
+  return factoryResetCompanyDirect(companyCode, businessMode)
 }
 

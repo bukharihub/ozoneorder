@@ -7,7 +7,20 @@ const DEVELOPER_NAME = 'Syed Shoaib Ali Shah Bukhari (Bukharihub)';
 const COPYRIGHT = 'Ac 2026 Syed Shoaib Ali Shah Bukhari (Bukharihub). All Rights Reserved.';
 const PRODUCTION_URL = 'https://ozoneorder.vercel.app';
 const DEVELOPMENT_URL = 'http://localhost:3000';
-const APP_URL = app.isPackaged ? PRODUCTION_URL : (process.env.OZONE_DEV_URL || DEVELOPMENT_URL);
+
+function resolveAppUrl() {
+  if (app.isPackaged) return PRODUCTION_URL;
+  const candidate = process.env.OZONE_DEV_URL || DEVELOPMENT_URL;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.hostname === 'vercel.app' || !parsed.hostname) return PRODUCTION_URL;
+    return parsed.origin;
+  } catch (error) {
+    return PRODUCTION_URL;
+  }
+}
+
+const APP_URL = resolveAppUrl();
 const APP_ORIGIN = new URL(APP_URL).origin;
 const LOCK_FILE = path.join(__dirname, 'locked-company.json');
 
@@ -44,7 +57,7 @@ function offlinePage(detail) {
     <h1>Ozone ERP is offline</h1>
     <p>We could not reach the ERP server. Check your internet connection, then retry.</p>
     <p class="detail">${escapeHtml(detail || 'No response from the server.')}</p>
-    <button type="button" onclick="window.location.replace(${JSON.stringify(APP_URL)})">Retry Connection</button>
+    <button type="button" onclick="window.location.replace(${JSON.stringify(PRODUCTION_URL)})">Retry Connection</button>
     <p class="brand">Engineered &amp; Developed by <strong>${escapeHtml(DEVELOPER_NAME)}</strong><br />${escapeHtml(COPYRIGHT)}</p>
   </main></body></html>`;
 }

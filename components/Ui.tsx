@@ -92,15 +92,16 @@ export function Toast({ type = 'success', message, onClose }: {
   )
 }
 
-export function Modal({ title, onClose, children, wide = false }: {
+export function Modal({ title, onClose, children, wide = false, lockExit = false }: {
   title: string
   onClose: () => void
   children: React.ReactNode
   wide?: boolean
+  lockExit?: boolean
 }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape' && !lockExit) onClose()
     }
     window.addEventListener('keydown', onKeyDown)
     const previousOverflow = document.body.style.overflow
@@ -109,14 +110,14 @@ export function Modal({ title, onClose, children, wide = false }: {
       window.removeEventListener('keydown', onKeyDown)
       document.body.style.overflow = previousOverflow
     }
-  }, [onClose])
+  }, [onClose, lockExit])
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-[#020617]/80 p-4 backdrop-blur-sm" onClick={onClose}>
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-[#020617]/80 p-4 backdrop-blur-sm" onClick={lockExit ? undefined : onClose}>
       <div className={`glass-panel max-h-[92vh] w-full overflow-auto rounded-2xl ${wide ? 'max-w-6xl' : 'max-w-3xl'}`} role="dialog" aria-modal="true" aria-label={title} onClick={(event) => event.stopPropagation()}>
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-cyan-400/20 bg-slate-950/90 px-4 py-3">
           <h3 className="text-sm font-bold text-cyan-50">{title}</h3>
-          <Button variant="ghost" onClick={onClose} aria-label="Close">✕</Button>
+          {!lockExit && <Button variant="ghost" onClick={onClose} aria-label="Close">✕</Button>}
         </div>
         <div className="p-4">{children}</div>
       </div>

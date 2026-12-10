@@ -32,6 +32,7 @@ export function Gdn() {
   const [notice, setNotice] = useState('')
   const [viewing, setViewing] = useState<LedgerRow | null>(null)
   const [completed, setCompleted] = useState<LedgerRow | null>(null)
+  const [cancelConfirm, setCancelConfirm] = useState(false)
 
   useEffect(() => {
     const seedSo = pipelineSeed?.soNo
@@ -60,7 +61,7 @@ export function Gdn() {
     if (!canCreate) { setError('Permission denied: create GDN'); return }
     setEditing(null); setSoNo(order.voucher_no); setDate(todayIso()); setDispatch({})
     setHeader({ vehicle_1: '', driver_1: '', remarks_1: '', vehicle_2: '', driver_2: '', remarks_2: '', outward_time: '' })
-    setError(''); setShowForm(true)
+    setError(''); setCancelConfirm(false); setShowForm(true)
   }
 
   const openEdit = (row: LedgerRow) => {
@@ -83,8 +84,7 @@ export function Gdn() {
       vehicle_2: row.vehicle_2, driver_2: row.driver_2, remarks_2: row.remarks_2,
       outward_time: row.outward_time,
     })
-    setError('')
-    setShowForm(true)
+    setError(''); setCancelConfirm(false); setShowForm(true)
   }
 
   const save = async () => {
@@ -159,6 +159,7 @@ export function Gdn() {
       setCompleted(saved)
       setNotice(editing ? 'GDN updated, stock adjusted and invoice synced' : 'GDN created and stock deducted')
       setShowForm(false)
+      setCancelConfirm(false)
       bump()
       gdns.reload()
       orders.reload()
@@ -255,7 +256,7 @@ export function Gdn() {
       </Card>
 
       {showForm && (
-        <Modal title={editing ? `Edit ${editing.voucher_no}` : `Dispatch against ${selectedOrder?.voucher_no || 'Sales Order'}`} onClose={() => setShowForm(false)} wide>
+        <Modal title={editing ? `Edit ${editing.voucher_no}` : `Dispatch against ${selectedOrder?.voucher_no || 'Sales Order'}`} onClose={() => setShowForm(false)} wide lockExit>
           <div className="space-y-4">
             {error && <Notice type="error">{error}</Notice>}
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -278,12 +279,14 @@ export function Gdn() {
             )}
             <div className="app-scroll overflow-x-auto">
               <table className="w-full min-w-[760px] text-left text-xs">
-                <thead className="table-head"><tr><th className="px-2 py-2">Product</th><th className="px-2 py-2 text-right">Ordered</th><th className="px-2 py-2 text-right">Delivered</th><th className="px-2 py-2 text-right">Remaining</th><th className="px-2 py-2 text-right">Stock</th><th className="px-2 py-2 text-right">Dispatch cartons</th><th className="px-2 py-2 text-right">Pcs</th></tr></thead>
+                <thead className="table-head"><tr><th className="px-2 py-2">Product</th><th className="px-2 py-2 text-right">Ordered</th><th className="px-2 py-2 text-right">Delivered</th><th className="px-2 py-2 text-right">Remaining</th><th className="px-2 py-2 text-right">FG Stock</th><th className="px-2 py-2 text-right">After Dispatch</th><th className="px-2 py-2 text-right">Dispatch cartons</th><th className="px-2 py-2 text-right">Pcs</th></tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {lines.map((item) => {
                     const product = products.rows.find((candidate) => candidate.id === item.product_id)
                     const cartons = Number(dispatch[item.product_id] || 0)
                     const alreadyDelivered = Math.max(Number(item.ordered_ctns) - Number(item.pending_ctns), 0)
+                    const currentStock = Number(product?.current_stock_ctns || 0)
+                    const afterDispatch = currentStock - cartons
                     return (
                       <tr key={item.product_id}>
                         <td className="px-2 py-2 font-medium">{item.product_name}</td>
@@ -291,6 +294,7 @@ export function Gdn() {
                         <td className="px-2 py-2 text-right">{quantity(alreadyDelivered)}</td>
                         <td className="px-2 py-2 text-right font-bold text-blue-700">{quantity(item.pending_ctns)}</td>
                         <td className="px-2 py-2 text-right">{product ? quantity(product.current_stock_ctns) : '—'}</td>
+                        <td className={`px-2 py-2 text-right font-mono ${afterDispatch < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{quantity(afterDispatch)}</td>
                         <td className="px-2 py-2 text-right">
                           <input className="field-input w-24 text-right" type="number" min="0" max={Number(item.pending_ctns)} value={dispatch[item.product_id] ?? 0} onChange={(event) => setDispatch((current) => ({ ...current, [item.product_id]: Number(event.target.value) }))} />
                         </td>
@@ -298,7 +302,7 @@ export function Gdn() {
                       </tr>
                     )
                   })}
-                  {!lines.length && <tr><td colSpan={7} className="px-2 py-6 text-center text-slate-500">No pending sales orders available.</td></tr>}
+                  {!lines.length && <tr><td colSpan={8} className="px-2 py-6 text-center text-slate-500">No pending sales orders available.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -311,9 +315,27 @@ export function Gdn() {
               <Field label="Remarks #2"><input className="field-input" value={header.remarks_2} onChange={(event) => setHeader({ ...header, remarks_2: event.target.value })} /></Field>
             </div>
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button>
+              <Button variant="secondary" onClick={() => {
+                const hasData = Object.values(dispatch).some((v) => v > 0) || Object.values(header).some((v) => v.trim() !== '')
+                if (hasData) {
+                  setCancelConfirm(true)
+                } else {
+                  setShowForm(false)
+                }
+              }}>Cancel</Button>
               <Button onClick={() => void save()}>{editing ? 'Update GDN' : 'Post GDN & Gate Pass'}</Button>
             </div>
+            {cancelConfirm && (
+              <Notice type="warn">
+                <div className="flex flex-col gap-2">
+                  <span>You have entered dispatch data. Are you sure you want to cancel? All unsaved changes will be lost.</span>
+                  <div className="flex justify-end gap-2">
+                    <Button variant="secondary" onClick={() => setCancelConfirm(false)}>Keep Editing</Button>
+                    <Button variant="danger" onClick={() => { setCancelConfirm(false); setShowForm(false); }}>Discard & Exit</Button>
+                  </div>
+                </div>
+              </Notice>
+            )}
           </div>
         </Modal>
       )}

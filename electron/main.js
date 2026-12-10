@@ -30,6 +30,44 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
+protocol.handle(APP_SCHEME, (request) => {
+  console.log('[ozone] protocol handle request', request.url);
+  try {
+    const url = new URL(request.url);
+    let relative = decodeURIComponent(url.pathname).replace(/^[/\\]+/, '');
+    if (!relative) relative = 'index.html';
+
+    const root = resolveStaticDir();
+    if (!root) return new Response('Not found', { status: 404 });
+
+    const rootPrefix = path.resolve(root) + path.sep;
+    let filePath = path.resolve(root, relative);
+    if (filePath !== path.resolve(root) && !filePath.startsWith(rootPrefix)) {
+      return new Response('Not found', { status: 404 });
+    }
+
+    let exists = false;
+    try {
+      exists = fs.existsSync(filePath) && fs.statSync(filePath).isFile();
+    } catch (error) {
+      exists = false;
+    }
+
+    if (!exists) {
+      if (!path.extname(relative)) {
+        filePath = path.join(root, 'index.html');
+      } else {
+        return new Response('Not found', { status: 404 });
+      }
+    }
+
+    return net.fetch(pathToFileURL(filePath).toString());
+  } catch (error) {
+    console.error('[ozone] protocol error', request.url, error);
+    return new Response('Not found', { status: 404 });
+  }
+});
+
 function resolveStaticDir() {
   const packaged = path.join(process.resourcesPath, 'web');
   if (app.isPackaged && fs.existsSync(path.join(packaged, 'index.html'))) return packaged;
@@ -83,7 +121,7 @@ function registerLocalProtocol() {
 
   const rootPrefix = path.resolve(root) + path.sep;
 
-  protocol.handle(APP_SCHEME, async (request) => {
+  protocol.handle(APP_SCHEME, (request) => {
     console.log('[ozone] local protocol request', request.url);
     try {
 
@@ -203,7 +241,7 @@ function createWindow() {
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAppUrl(url) || url === 'about:blank') {
+    if (isAppUrl(url) || url === 'about:blank' || url.startsWith(`${APP_SCHEME}://`)) {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -226,7 +264,7 @@ function createWindow() {
   });
 
   win.webContents.on('will-navigate', (event, url) => {
-    if (isAppUrl(url) || url.startsWith('data:') || url === 'about:blank') return;
+    if (isAppUrl(url) || url.startsWith('data:') || url === 'about:blank' || url.startsWith(`${APP_SCHEME}://`)) return;
     if (/^https?:/i.test(url)) {
       event.preventDefault();
       shell.openExternal(url);
@@ -267,9 +305,7 @@ if (!hasSingleInstanceLock) {
     app.setAppUserModelId('com.ozone.enterprise');
     Menu.setApplicationMenu(null);
 
-    if (app.isPackaged || process.env.OZONE_USE_STATIC === '1') {
-      registerLocalProtocol();
-    }
+    registerLocalProtocol();
 
     const expired = readExpiredLicense();
     if (expired) {

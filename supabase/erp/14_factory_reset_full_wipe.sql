@@ -11,8 +11,10 @@
 --
 -- Templates, Export and Import are client features and remain available so a
 -- new company can import Products/FG and Customers first, then build GDN,
--- Sales Orders, Invoices and Receipts. Run this after 13_fix_demo_safeupdate.sql
--- in the Supabase / InsForge SQL editor.
+-- Sales Orders, Invoices and Receipts. The voucher wipe temporarily disables
+-- the ledger guard triggers so the function is safe to run from the Supabase /
+-- InsForge SQL editor (where no app session exists). Run this after
+-- 13_fix_demo_safeupdate.sql in the Supabase / InsForge SQL editor.
 
 begin;
 
@@ -40,6 +42,7 @@ declare
   v_deleted_products bigint := 0;
   v_deleted_customers bigint := 0;
   v_counters bigint := 0;
+  v_ledger_triggers_disabled boolean := false;
 begin
   if not public.is_super_admin() then
     raise exception 'Only SUPER_ADMIN can factory reset company data';
@@ -61,8 +64,15 @@ begin
   perform set_config('ozone.internal_ledger_sync', 'on', true);
 
   -- 1. Wipe every transaction/voucher row (all four voucher types).
+  -- Disable user triggers for the wipe: the ledger guards require an app
+  -- session and would raise "Session expired" when this runs from the SQL
+  -- Editor. This is a full wipe, so stock/sync side effects are unnecessary.
+  execute format('alter table public.%I disable trigger user', v_ledger);
+  v_ledger_triggers_disabled := true;
   execute format('delete from public.%I where id is not null', v_ledger);
   get diagnostics v_deleted = row_count;
+  execute format('alter table public.%I enable trigger user', v_ledger);
+  v_ledger_triggers_disabled := false;
 
   -- 2. Wipe master data so reports start from zero.
   execute format('delete from public.%I where id is not null', v_customers);
@@ -104,6 +114,9 @@ begin
   );
 exception
   when others then
+    if v_ledger_triggers_disabled and to_regclass('public.' || v_ledger) is not null then
+      execute format('alter table public.%I enable trigger user', v_ledger);
+    end if;
     perform set_config('ozone.internal_ledger_sync', coalesce(v_prior_sync, ''), true);
     raise;
 end;

@@ -154,7 +154,21 @@ begin
     end if;
 
     execute format('alter table public.%I add column if not exists company_code varchar(20)', v_table);
-    execute format('update public.%I set company_code = %L where company_code is null or company_code <> %L', v_table, v_code, v_code);
+
+    -- Ledger guard triggers (ledger_update_guard / ledger_mutation_guard /
+    -- ledger_delete_guard) require an app session and would raise
+    -- "Session expired" when this migration backfills from the SQL Editor.
+    -- Disable user triggers for the backfill only, then re-enable immediately.
+    execute format('alter table public.%I disable trigger user', v_table);
+    begin
+      execute format('update public.%I set company_code = %L where company_code is null or company_code <> %L', v_table, v_code, v_code);
+    exception
+      when others then
+        execute format('alter table public.%I enable trigger user', v_table);
+        raise;
+    end;
+    execute format('alter table public.%I enable trigger user', v_table);
+
     execute format('alter table public.%I alter column company_code set default %L', v_table, v_code);
     execute format('alter table public.%I alter column company_code set not null', v_table);
 

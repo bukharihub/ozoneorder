@@ -103,7 +103,7 @@ export function AppShell() {
             {session.company.logo_url ? <CompanyLogo url={session.company.logo_url} companyCode={session.company.company_code} companyName={session.company.company_name} className="max-h-9" /> : 'O'}
           </div>
           <div>
-            <p className="text-sm font-bold leading-tight text-cyan-50">OZONE ERP</p>
+            <p className="text-sm font-bold leading-tight text-cyan-50">{session.company.company_name || 'OZONE ERP'}</p>
             <p className="text-[10px] uppercase tracking-wide text-cyan-400/80">{session.company.company_code}</p>
           </div>
         </div>

@@ -15,7 +15,7 @@ const LOCKED_EXPIRY = process.env.NEXT_PUBLIC_LOCKED_EXPIRY_DATE || ''
 
 export function LoginPage() {
   const { login } = useApp()
-  const [companyCode, setCompanyCode] = useState(LOCKED_CODE || 'OZONE')
+  const [companyCode, setCompanyCode] = useState(LOCKED_CODE)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [companyName, setCompanyName] = useState(LOCKED_NAME)
@@ -79,7 +79,7 @@ export function LoginPage() {
 
   useEffect(() => {
     const code = companyCode.trim().toUpperCase()
-    if (code.length < 3 || code === LOCKED_CODE) return
+    if (code.length < 3) return
     const timer = window.setTimeout(() => void verifyCompany(code), 550)
     return () => window.clearTimeout(timer)
   }, [companyCode, verifyCompany])
@@ -146,7 +146,7 @@ export function LoginPage() {
           </div>
           <div className="mt-4 inline-flex max-w-full items-center gap-2 truncate rounded-full border border-cyan-400/30 bg-cyan-400/10 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.16em] text-cyan-200">
             <Building2 className="h-3 w-3 shrink-0" />
-            {companyName || LOCKED_NAME || 'OZONE ENTERPRISE ERP'}
+            {companyName || LOCKED_NAME || 'MULTI-COMPANY ERP'}
           </div>
           <h1 className="mt-3 text-2xl font-extrabold tracking-tight text-white">Secure Enterprise Access</h1>
           <p className="mt-1 text-xs text-slate-400">{companyCode ? `${companyCode.toUpperCase()} · Sign in to continue` : 'Multi-company voucher & inventory management'}</p>
@@ -162,13 +162,12 @@ export function LoginPage() {
                 className="field-input h-11 pl-10 uppercase tracking-wider"
                 value={companyCode}
                 onChange={(event) => setCompanyCode(event.target.value.toUpperCase())}
-                placeholder="OZONE"
+                placeholder="Enter company code"
                 autoComplete="organization"
-                readOnly={Boolean(LOCKED_CODE)}
               />
             </div>
           </Field>
-          <p className="-mt-2 text-[10px] text-slate-500">Company code auto-fills from ?company=CODE</p>
+          <p className="-mt-2 text-[10px] text-slate-500">Enter any company code registered by the Super Admin. It also auto-fills from ?company=CODE</p>
           <Field label="Username">
             <div className="relative">
               <UserRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-cyan-400/70" />

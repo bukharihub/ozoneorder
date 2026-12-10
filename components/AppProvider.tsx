@@ -1,7 +1,7 @@
 'use client'
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import { authenticate, companyTables, signOut } from '@/lib/api'
+import { authenticate, companyTables, listRows, signOut } from '@/lib/api'
 import { clearSession, getSession, saveSession } from '@/lib/session'
 import type { AppPage, PipelineSeed, Session, SessionCompany } from '@/lib/types'
 
@@ -13,6 +13,7 @@ interface AppContextValue {
   pipelineSeed: PipelineSeed | null
   login: (companyCode: string, username: string, password: string) => Promise<void>
   logout: () => Promise<void>
+  switchCompany: (companyCode: string) => Promise<void>
   navigate: (page: AppPage, seed?: PipelineSeed) => void
   clearPipelineSeed: () => void
   updateCompany: (patch: Partial<SessionCompany>) => void
@@ -38,10 +39,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [pipelineSeed, setPipelineSeed] = useState<PipelineSeed | null>(null)
 
   useEffect(() => {
-    const stored = getSession()
-    const lockedCode = (process.env.NEXT_PUBLIC_LOCKED_COMPANY_CODE || '').trim().toUpperCase()
-    if (stored && lockedCode && stored.company.company_code.toUpperCase() !== lockedCode) clearSession()
-    else setSession(stored)
+    setSession(getSession())
     setReady(true)
     const handler = () => setPrintContent(null)
     window.addEventListener('afterprint', handler)
@@ -65,6 +63,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setPage('dashboard')
       setPipelineSeed(null)
     }
+  }, [])
+
+  const switchCompany = useCallback(async (companyCode: string) => {
+    const current = getSession()
+    if (!current) throw new Error('Session expired')
+    if (current.user.role !== 'SUPER_ADMIN') throw new Error('Only SUPER_ADMIN can switch companies')
+    const code = companyCode.trim().toUpperCase()
+    if (!code) throw new Error('Enter a company code')
+    if (code === current.company.company_code.toUpperCase()) return
+    const rows = await listRows<SessionCompany>('sys_companies', { filters: { company_code: code }, limit: 1 })
+    const company = rows[0]
+    if (!company) throw new Error('Company not found')
+    const next: Session = {
+      ...current,
+      user: { ...current.user, company_code: company.company_code },
+      company,
+    }
+    saveSession(next)
+    setSession(next)
+    setPage('dashboard')
+    setPipelineSeed(null)
+    setVersion((value) => value + 1)
   }, [])
 
   const showPrint = useCallback((content: React.ReactNode) => {
@@ -99,6 +119,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       pipelineSeed,
       login,
       logout,
+      switchCompany,
       navigate,
       clearPipelineSeed,
       updateCompany,
@@ -106,7 +127,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       bump,
       version,
     }),
-    [session, ready, page, pipelineSeed, login, logout, navigate, clearPipelineSeed, updateCompany, showPrint, bump, version],
+    [session, ready, page, pipelineSeed, login, logout, switchCompany, navigate, clearPipelineSeed, updateCompany, showPrint, bump, version],
   )
 
   return (

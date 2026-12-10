@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 
-import { Copy, Download, Plus, RefreshCw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeftRight, Copy, Download, Pencil, Plus, RefreshCw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
 import { callRpc, callRpcRows, factoryResetCompany, listRows, updateRow } from '@/lib/api'
 import { BUSINESS_MODES, businessModeLabel, businessModeTemplate, isBusinessMode, type BusinessMode } from '@/lib/businessModes'
 import { downloadCsv, downloadJson, parseCsv } from '@/lib/csv'
@@ -145,7 +145,7 @@ function PermissionMatrix({ value, onChange }: { value: PermissionMap; onChange:
 }
 
 export function Admin() {
-  const { session, version, bump, updateCompany } = useApp()
+  const { session, version, bump, updateCompany, switchCompany } = useApp()
   const isSuper = session?.user.role === 'SUPER_ADMIN'
   const companyCode = session?.company.company_code || ''
   const users = useRows<SessionUser & { is_active: boolean }>(() => callRpcRows<SessionUser & { is_active: boolean }>('list_company_users'), [version])
@@ -194,6 +194,9 @@ export function Admin() {
   const [demoResult, setDemoResult] = useState<any | null>(null)
   const [demoProgress, setDemoProgress] = useState<LiveProgressState | null>(null)
   const [resetProgress, setResetProgress] = useState<LiveProgressState | null>(null)
+  const [codeTarget, setCodeTarget] = useState<any | null>(null)
+  const [codeForm, setCodeForm] = useState({ new_code: '', company_name: '', admin_password: '' })
+  const [codeBusy, setCodeBusy] = useState(false)
   const productFile = useRef<HTMLInputElement>(null); const customerFile = useRef<HTMLInputElement>(null); const logoInput = useRef<HTMLInputElement>(null); const wizardLogoInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -390,6 +393,46 @@ export function Admin() {
   }
 
 
+  const openCodeEditor = (company: any) => {
+    setCodeTarget(company)
+    setCodeForm({ new_code: String(company.company_code || '').toUpperCase(), company_name: company.company_name || '', admin_password: '' })
+    setError(''); setNotice('')
+  }
+
+  const saveCompanyCode = async () => {
+    if (!codeTarget) return
+    const oldCode = String(codeTarget.company_code || '').toUpperCase()
+    const newCode = codeForm.new_code.trim().toUpperCase()
+    if (!/^[A-Z][A-Z0-9_]{0,19}$/.test(newCode)) {
+      setError('Company code must be 1-20 uppercase letters, numbers or underscores')
+      return
+    }
+    setError(''); setNotice(''); setCodeBusy(true)
+    try {
+      const result = await callRpc<{ company_code: string; company_name: string; renamed: boolean }>('rename_company_code', {
+        p_old_code: oldCode,
+        p_new_code: newCode,
+        p_company_name: codeForm.company_name,
+      })
+      if (codeForm.admin_password.trim()) {
+        await callRpc('reset_company_admin_password', { p_company_code: newCode, p_username: 'admin', p_new_password: codeForm.admin_password })
+      }
+      const renamed = oldCode !== newCode || Boolean(result?.renamed)
+      if (renamed && oldCode === companyCode.toUpperCase()) await switchCompany(newCode)
+      setNotice(renamed ? `${oldCode} renamed to ${newCode}. Login with the new company code.` : `${newCode} settings updated.`)
+      setCodeTarget(null)
+      bump(); void companies.reload()
+    } catch (caught) { setError(errorMessage(caught)) } finally { setCodeBusy(false) }
+  }
+
+  const switchToCompany = async (code: string) => {
+    setError(''); setNotice('')
+    try {
+      await switchCompany(code)
+      setNotice(`Switched active company to ${code}`)
+    } catch (caught) { setError(errorMessage(caught)) }
+  }
+
   const buildCompany = async () => {
     setError('')
     try {
@@ -501,7 +544,7 @@ export function Admin() {
       {isSuper && (
         <Card
           title="Super Admin — Company Master Control"
-          subtitle="Demo lock, license, business demo, factory reset, and company-scoped controls"
+          subtitle="Create, rename, switch and configure company codes, demo lock, license, demo data and factory reset"
           actions={<Button onClick={() => {
             setDemoTargetCode(companyCode.toUpperCase())
             setDemoBusinessMode(isBusinessMode(session.company.business_mode) ? session.company.business_mode as BusinessMode : 'DIAPER_MANUFACTURING')
@@ -529,6 +572,8 @@ export function Admin() {
                     <td className="px-3 py-2">{c.owner_contact_info || '—'}</td>
                     <td className="px-3 py-2"><div className="flex flex-wrap gap-1">
                       <Button variant="secondary" onClick={() => void toggleCompanyActive(c)} disabled={c.company_code === companyCode} title={c.company_code === companyCode ? 'You cannot change the status of your own company' : undefined}>{c.is_active === true ? 'Suspend' : 'Activate'}</Button>
+                      <Button variant="secondary" onClick={() => openCodeEditor(c)}><Pencil className="h-3.5 w-3.5" /> Edit Code</Button>
+                      <Button variant="secondary" onClick={() => void switchToCompany(c.company_code)} disabled={String(c.company_code).toUpperCase() === companyCode.toUpperCase()} title={String(c.company_code).toUpperCase() === companyCode.toUpperCase() ? 'This company is already active' : 'Operate as this company'}><ArrowLeftRight className="h-3.5 w-3.5" /> Switch</Button>
                       <Button variant="secondary" onClick={() => void superCompanyAction('extend_company_demo', c.company_code)}>+7 Days</Button>
                       <Button variant="secondary" onClick={() => void superCompanyAction('convert_company_to_full_license', c.company_code)}>Convert Full</Button>
                       <Button variant="secondary" onClick={() => {
@@ -721,6 +766,26 @@ export function Admin() {
             <div className="flex justify-end gap-2">
               <Button variant="secondary" disabled={busy} onClick={() => setDemoOpen(false)}>Cancel</Button>
               <Button onClick={() => void generateDemo()} disabled={busy || !demoTargetCode || demoDays < 1 || !demoCompanies.some((c: any) => String(c.company_code || '').toUpperCase() === demoTargetCode.toUpperCase())}>{busy ? 'Generating…' : 'Generate Complete Demo Environment'}</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {codeTarget && isSuper && (
+        <Modal title={`Company Code — ${String(codeTarget.company_code).toUpperCase()}`} onClose={() => { if (!codeBusy) { setCodeTarget(null); setError('') } }}>
+          <div className="space-y-4">
+            {error && <Notice type="error">{error}</Notice>}
+            <Notice type="warn">Renaming a company code updates its users, sessions, counters and renames its isolated Supabase data tables. Existing data stays intact; log in with the new code afterwards.</Notice>
+            <div className="grid gap-3 md:grid-cols-2">
+              <Field label="Current company code"><input className="field-input uppercase" value={String(codeTarget.company_code).toUpperCase()} readOnly /></Field>
+              <Field label="New company code"><input className="field-input uppercase" value={codeForm.new_code} onChange={(e) => setCodeForm({ ...codeForm, new_code: e.target.value.toUpperCase() })} disabled={codeBusy} placeholder="EVERFRESH" /></Field>
+              <Field label="Company name" className="md:col-span-2"><input className="field-input" value={codeForm.company_name} onChange={(e) => setCodeForm({ ...codeForm, company_name: e.target.value })} disabled={codeBusy} /></Field>
+              <Field label="Reset admin password (optional)" className="md:col-span-2"><input className="field-input" type="text" value={codeForm.admin_password} onChange={(e) => setCodeForm({ ...codeForm, admin_password: e.target.value })} disabled={codeBusy} placeholder="Leave blank to keep current admin password" /></Field>
+            </div>
+            <p className="text-[11px] text-slate-500">Company codes may contain A-Z, 0-9 and underscores (1-20 characters).</p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" disabled={codeBusy} onClick={() => { setCodeTarget(null); setError('') }}>Cancel</Button>
+              <Button onClick={() => void saveCompanyCode()} disabled={codeBusy}>{codeBusy ? 'Saving…' : 'Save company code'}</Button>
             </div>
           </div>
         </Modal>

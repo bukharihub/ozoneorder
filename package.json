@@ -1,38 +1,41 @@
 {
   "name": "ozone-enterprise-erp",
-  "productName": "OZONE Enterprise ERP",
+  "productName": "Ozone ERP",
   "description": "Multi-company ERP and voucher management system",
   "author": "Syed Shoaib Ali Shah Bukhari (Bukharihub)",
-  "copyright": "© 2026 Syed Shoaib Ali Shah Bukhari (Bukharihub). All Rights Reserved.",
+  "copyright": "Copyright © 2026 Syed Shoaib Ali Shah Bukhari (Bukharihub). All Rights Reserved.",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "main": "electron/main.cjs",
+  "main": "electron/main.js",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "electron:dev": "electron electron/main.cjs",
-    "electron:build": "npm run build && electron-builder --win nsis --x64",
+    "electron:dev": "electron electron/main.js",
+    "electron:build": "electron-builder --win",
     "electron:build:company": "node scripts/build-company.cjs",
-    "dist": "npm run build && electron-builder --win nsis --x64",
-    "dist:win": "npm run build && electron-builder --win nsis --x64"
+    "dist": "electron-builder --win",
+    "dist:win": "electron-builder --win"
   },
   "build": {
     "appId": "com.ozone.enterprise",
-    "productName": "OZONE Enterprise ERP",
-    "copyright": "© 2026 Syed Shoaib Ali Shah Bukhari (Bukharihub). All Rights Reserved.",
+    "productName": "Ozone ERP",
+    "copyright": "Copyright © 2026 Syed Shoaib Ali Shah Bukhari (Bukharihub). All Rights Reserved.",
     "directories": {
-      "output": "release"
+      "output": "dist-electron"
     },
     "files": [
-      "out/**/*",
       "electron/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*",
+      "!package-lock.json",
+      "!**/*.map"
     ],
     "win": {
+      "icon": "electron/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -41,7 +44,7 @@
           ]
         }
       ],
-      "artifactName": "OZONE-Enterprise-Setup-${version}.${ext}",
+      "artifactName": "Ozone-ERP-Setup.${ext}",
       "signtoolOptions": {
         "publisherName": "Syed Shoaib Ali Shah Bukhari (Bukharihub)"
       }
@@ -51,7 +54,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "OZONE Enterprise ERP"
+      "shortcutName": "Ozone ERP",
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico",
+      "installerHeaderIcon": "electron/icon.ico"
     }
   },
   "engines": {

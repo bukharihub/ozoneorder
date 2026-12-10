@@ -30,44 +30,6 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-protocol.handle(APP_SCHEME, (request) => {
-  console.log('[ozone] protocol handle request', request.url);
-  try {
-    const url = new URL(request.url);
-    let relative = decodeURIComponent(url.pathname).replace(/^[/\\]+/, '');
-    if (!relative) relative = 'index.html';
-
-    const root = resolveStaticDir();
-    if (!root) return new Response('Not found', { status: 404 });
-
-    const rootPrefix = path.resolve(root) + path.sep;
-    let filePath = path.resolve(root, relative);
-    if (filePath !== path.resolve(root) && !filePath.startsWith(rootPrefix)) {
-      return new Response('Not found', { status: 404 });
-    }
-
-    let exists = false;
-    try {
-      exists = fs.existsSync(filePath) && fs.statSync(filePath).isFile();
-    } catch (error) {
-      exists = false;
-    }
-
-    if (!exists) {
-      if (!path.extname(relative)) {
-        filePath = path.join(root, 'index.html');
-      } else {
-        return new Response('Not found', { status: 404 });
-      }
-    }
-
-    return net.fetch(pathToFileURL(filePath).toString());
-  } catch (error) {
-    console.error('[ozone] protocol error', request.url, error);
-    return new Response('Not found', { status: 404 });
-  }
-});
-
 function resolveStaticDir() {
   const packaged = path.join(process.resourcesPath, 'web');
   if (app.isPackaged && fs.existsSync(path.join(packaged, 'index.html'))) return packaged;

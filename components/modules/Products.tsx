@@ -1,14 +1,15 @@
 'use client'
 
-import React, { useRef, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import { Download, Pencil, Plus, Trash2, Upload } from 'lucide-react'
 import { deleteRow, insertRow, listRows, updateRow } from '@/lib/api'
 import { downloadCsv, parseCsv } from '@/lib/csv'
 import { errorMessage, quantity } from '@/lib/format'
 import { hasPermission } from '@/lib/permissions'
 import { businessModeLabel, businessModeTemplate } from '@/lib/businessModes'
+import { lowStockCartons, stockUnitOption, stockUnitOptions, toStockUnit, type StockUnit } from '@/lib/stock'
 import { useRows } from '@/lib/useRows'
-import type { Product } from '@/lib/types'
+import type { LedgerRow, Product } from '@/lib/types'
 import { useApp } from '../AppProvider'
 import { Button, Card, Field, Modal, Notice } from '../Ui'
 
@@ -84,17 +85,39 @@ function ProductForm({ form, setForm, onClose, onSave, editing }: {
 export function Products() {
   const { session, tables, version, bump } = useApp()
   const products = useRows<Product>(() => listRows(tables!.products, { order: 'product_name' }), [tables?.products, version])
+  const ledger = useRows<LedgerRow>(() => listRows(tables!.ledger, { order: 'created_at', ascending: false }), [tables?.ledger, version])
   const [editing, setEditing] = useState<Product | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState<ProductFormState>({ ...empty })
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  const [unitView, setUnitView] = useState<StockUnit>('carton')
   const fileRef = useRef<HTMLInputElement>(null)
+
+  // Issued quantities come straight from posted GDN line items, so the sheet
+  // stays correct even after a GDN is edited or deleted.
+  const issuedByProduct = useMemo(() => {
+    const map: Record<string, number> = {}
+    for (const row of ledger.rows) {
+      if (row.voucher_type !== 'GDN_GATE_PASS') continue
+      for (const item of row.line_items || []) {
+        const productId = String(item?.product_id || '')
+        if (!productId) continue
+        map[productId] = (map[productId] || 0) + Number(item?.delivered_ctns || 0)
+      }
+    }
+    return map
+  }, [ledger.rows])
 
   if (!tables || !session) return null
   const canCreate = hasPermission(session.user.role, session.user.permissions, 'products_customers', 'create')
   const canEdit = hasPermission(session.user.role, session.user.permissions, 'products_customers', 'edit')
   const canDelete = hasPermission(session.user.role, session.user.permissions, 'products_customers', 'delete')
+  const unitOptions = stockUnitOptions(session.company.business_mode)
+  const activeUnit = unitOptions.some((option) => option.key === unitView) ? unitView : 'carton'
+  const activeUnitMeta = stockUnitOption(activeUnit, session.company.business_mode)
+  const displayStock = (product: Product, cartons: number) => quantity(toStockUnit(product, cartons, activeUnit))
+  const lowStockFor = (product: Product) => toStockUnit(product, lowStockCartons, activeUnit)
 
   const openNew = () => { if (!canCreate) return; setEditing(null); setForm({ ...empty }); setShowForm(true) }
 
@@ -193,6 +216,25 @@ export function Products() {
     }
   }
 
+  const stockRows = products.rows.map((product) => {
+    const opening = Number(product.opening_stock_ctns || 0)
+    const closing = Number(product.current_stock_ctns || 0)
+    const issued = Number(issuedByProduct[product.id] || 0)
+    // Opening + inward - issued = closing, so inward is the balancing
+    // production/receipt quantity for the selected period.
+    const inward = Math.max(closing + issued - opening, 0)
+    return { product, opening, inward, issued, closing, low: toStockUnit(product, closing, activeUnit) < lowStockFor(product) }
+  })
+  const stockTotals = stockRows.reduce(
+    (total, row) => ({
+      opening: total.opening + toStockUnit(row.product, row.opening, activeUnit),
+      inward: total.inward + toStockUnit(row.product, row.inward, activeUnit),
+      issued: total.issued + toStockUnit(row.product, row.issued, activeUnit),
+      closing: total.closing + toStockUnit(row.product, row.closing, activeUnit),
+    }),
+    { opening: 0, inward: 0, issued: 0, closing: 0 },
+  )
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -216,38 +258,76 @@ export function Products() {
       </div>
       {(error || products.error) && <Notice type="error">{error || products.error}</Notice>}
       {notice && <Notice type="success">{notice}</Notice>}
-      <Card>
+      <Card
+        title="Product / FG Stock Sheet"
+        subtitle={`Single-unit ledger in ${activeUnitMeta.label.toLowerCase()}. Opening + Production/Inward − Issued/Dispatched = Closing.`}
+        actions={
+          <div className="flex flex-wrap gap-2" role="group" aria-label="FG stock unit view">
+            {unitOptions.map((option) => (
+              <Button
+                key={option.key}
+                variant={activeUnit === option.key ? 'primary' : 'secondary'}
+                aria-pressed={activeUnit === option.key}
+                onClick={() => setUnitView(option.key)}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </div>
+        }
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+          <span>Showing every balance strictly in <strong className="text-slate-900">{activeUnitMeta.short}</strong>. Toggle units above to recalculate the ledger.</span>
+          <span>Auto-locked ledger · posted GDN deductions included</span>
+        </div>
         <div className="app-scroll overflow-x-auto">
-          <table className="w-full min-w-[980px] text-left text-xs">
+          <table className="w-full min-w-[880px] text-left text-xs">
             <thead className="table-head">
               <tr>
-                <th className="px-3 py-2">Size</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Product</th>
-                <th className="px-3 py-2">HS</th><th className="px-3 py-2 text-right">Pcs/Ctn</th>
-                <th className="px-3 py-2 text-right">Opening</th><th className="px-3 py-2 text-right">Current</th>
-                <th className="px-3 py-2 text-right">Pcs</th><th className="px-3 py-2 text-right">Rate</th><th className="px-3 py-2" />
+                <th className="px-3 py-2">Product</th>
+                <th className="px-3 py-2">Size</th>
+                <th className="px-3 py-2 text-right">Packing</th>
+                <th className="px-3 py-2 text-right">Opening ({activeUnitMeta.short})</th>
+                <th className="px-3 py-2 text-right">Production / Inward ({activeUnitMeta.short})</th>
+                <th className="px-3 py-2 text-right">Issued / Dispatched ({activeUnitMeta.short})</th>
+                <th className="px-3 py-2 text-right">Closing / Current ({activeUnitMeta.short})</th>
+                <th className="px-3 py-2" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {products.rows.map((product) => (
+              {stockRows.map(({ product, opening, inward, issued, closing, low }) => (
                 <tr key={product.id} className="table-row">
+                  <td className="px-3 py-2">
+                    <span className="font-medium text-slate-800">{product.product_name}</span>
+                    <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">{product.product_type}</span>
+                  </td>
                   <td className="px-3 py-2 font-semibold">{product.size_category}</td>
-                  <td className="px-3 py-2">{product.product_type}</td>
-                  <td className="px-3 py-2 font-medium text-slate-800">{product.product_name}</td>
-                  <td className="px-3 py-2">{product.hs_code}</td>
-                  <td className="px-3 py-2 text-right">{product.pcs_per_carton}</td>
-                  <td className="px-3 py-2 text-right">{quantity(product.opening_stock_ctns)}</td>
-                  <td className={`px-3 py-2 text-right font-bold ${product.current_stock_ctns < 100 ? 'text-red-600' : 'text-emerald-700'}`}>{quantity(product.current_stock_ctns)}</td>
-                  <td className="px-3 py-2 text-right">{quantity(product.current_stock_pcs)}</td>
-                  <td className="px-3 py-2 text-right">{product.product_type === 'UNREGISTERED' ? product.per_diaper_rate : product.per_carton_rate}</td>
+                  <td className="px-3 py-2 text-right text-slate-500">{quantity(product.pcs_per_carton || (Number(product.diapers_per_bag || 0) * Number(product.bags_per_carton || 0)))} pcs/ctn</td>
+                  <td className="px-3 py-2 text-right">{displayStock(product, opening)}</td>
+                  <td className="px-3 py-2 text-right text-emerald-700">{displayStock(product, inward)}</td>
+                  <td className="px-3 py-2 text-right text-amber-700">{displayStock(product, issued)}</td>
+                  <td className={`px-3 py-2 text-right font-bold ${low ? 'text-red-600' : 'text-emerald-700'}`}>{displayStock(product, closing)}</td>
                   <td className="px-3 py-2 text-right">
                     <div className="flex justify-end gap-1">
-                      {canEdit && <Button variant="ghost" onClick={() => openEdit(product)}><Pencil className="h-3.5 w-3.5" /></Button>}
-                      {canDelete && <Button variant="ghost" onClick={() => void remove(product)}><Trash2 className="h-3.5 w-3.5 text-red-600" /></Button>}
+                      {canEdit && <Button variant="ghost" onClick={() => openEdit(product)} aria-label={`Edit ${product.product_name}`}><Pencil className="h-3.5 w-3.5" /></Button>}
+                      {canDelete && <Button variant="ghost" onClick={() => void remove(product)} aria-label={`Delete ${product.product_name}`}><Trash2 className="h-3.5 w-3.5 text-red-600" /></Button>}
                     </div>
                   </td>
                 </tr>
               ))}
             </tbody>
+            {stockRows.length > 0 && (
+              <tfoot>
+                <tr className="border-t border-slate-200 bg-slate-50 font-bold text-slate-800">
+                  <td className="px-3 py-2" colSpan={3}>Total ({activeUnitMeta.short})</td>
+                  <td className="px-3 py-2 text-right">{quantity(stockTotals.opening)}</td>
+                  <td className="px-3 py-2 text-right text-emerald-700">{quantity(stockTotals.inward)}</td>
+                  <td className="px-3 py-2 text-right text-amber-700">{quantity(stockTotals.issued)}</td>
+                  <td className="px-3 py-2 text-right text-emerald-700">{quantity(stockTotals.closing)}</td>
+                  <td className="px-3 py-2" />
+                </tr>
+              </tfoot>
+            )}
           </table>
           {!products.loading && products.rows.length === 0 && <p className="p-6 text-center text-xs text-slate-500">No products yet.</p>}
         </div>

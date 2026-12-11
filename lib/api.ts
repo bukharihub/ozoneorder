@@ -248,57 +248,87 @@ const queueUpdate = async <T = Row>(table: string, id: string, patch: Row): Prom
 }
 
 export const insertRow = async <T = Row>(table: string, row: Row): Promise<T> => {
-  if (!isOnline()) return queueInsert<T>(table, row)
+  const outcome = await insertRowTracked<T>(table, row)
+  return outcome.row
+}
+
+export interface WriteOutcome<T> {
+  row: T
+  /** True when the write could not reach Supabase and was stored in the offline queue. */
+  queued: boolean
+}
+
+export const insertRowTracked = async <T = Row>(table: string, row: Row): Promise<WriteOutcome<T>> => {
+  const queue = async (): Promise<WriteOutcome<T>> => ({ row: await queueInsert<T>(table, row), queued: true })
+  if (!isOnline()) return queue()
   try {
     const saved = await insertRowDirect<T>(table, row)
     if (isCacheable(table) && saved && typeof saved === 'object') {
       await upsertCachedRow(currentCompanyCode(), table, saved)
     }
-    return saved
+    return { row: saved, queued: false }
   } catch (error) {
-    if (isNetworkFailure(error)) return queueInsert<T>(table, row)
+    if (isNetworkFailure(error)) return queue()
     throw error
   }
 }
 
 export const updateRow = async <T = Row>(table: string, id: string, patch: Row): Promise<T> => {
-  if (!isOnline()) return queueUpdate<T>(table, id, patch)
+  const outcome = await updateRowTracked<T>(table, id, patch)
+  return outcome.row
+}
+
+export const updateRowTracked = async <T = Row>(table: string, id: string, patch: Row): Promise<WriteOutcome<T>> => {
+  const queue = async (): Promise<WriteOutcome<T>> => ({ row: await queueUpdate<T>(table, id, patch), queued: true })
+  if (!isOnline()) return queue()
   try {
     const saved = await updateRowDirect<T>(table, id, patch)
     if (isCacheable(table) && saved && typeof saved === 'object') {
       await upsertCachedRow(currentCompanyCode(), table, saved)
     }
-    return saved
+    return { row: saved, queued: false }
   } catch (error) {
-    if (isNetworkFailure(error)) return queueUpdate<T>(table, id, patch)
+    if (isNetworkFailure(error)) return queue()
     throw error
   }
 }
 
 export const updateCascadeRow = async <T = Row>(table: string, id: string, patch: Row): Promise<T> => {
-  if (!isOnline()) return queueUpdate<T>(table, id, patch)
+  const outcome = await updateCascadeRowTracked<T>(table, id, patch)
+  return outcome.row
+}
+
+export const updateCascadeRowTracked = async <T = Row>(table: string, id: string, patch: Row): Promise<WriteOutcome<T>> => {
+  const queue = async (): Promise<WriteOutcome<T>> => ({ row: await queueUpdate<T>(table, id, patch), queued: true })
+  if (!isOnline()) return queue()
   try {
     const saved = await updateCascadeRowDirect<T>(table, id, patch)
     if (isCacheable(table) && saved && typeof saved === 'object') {
       await upsertCachedRow(currentCompanyCode(), table, saved)
     }
-    return saved
+    return { row: saved, queued: false }
   } catch (error) {
-    if (isNetworkFailure(error)) return queueUpdate<T>(table, id, patch)
+    if (isNetworkFailure(error)) return queue()
     throw error
   }
 }
 
 export const deleteRow = async (table: string, id: string): Promise<void> => {
+  await deleteRowTracked(table, id)
+}
+
+export const deleteRowTracked = async (table: string, id: string): Promise<{ queued: boolean }> => {
   const runLocal = async () => {
     const code = currentCompanyCode()
     if (isCacheable(table)) await removeCachedRow(code, table, id)
     await enqueue({ companyCode: code, table, operation: 'delete', rowId: id })
+    return { queued: true }
   }
   if (!isOnline()) return runLocal()
   try {
     await deleteRowDirect(table, id)
     if (isCacheable(table)) await removeCachedRow(currentCompanyCode(), table, id)
+    return { queued: false }
   } catch (error) {
     if (isNetworkFailure(error)) return runLocal()
     throw error

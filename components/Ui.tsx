@@ -2,6 +2,70 @@
 
 import React, { useEffect } from 'react'
 
+const isEditableTarget = (target: EventTarget | null) => {
+  const element = target as HTMLElement | null
+  const tag = (element?.tagName || '').toLowerCase()
+  return Boolean(element?.isContentEditable) || tag === 'input' || tag === 'textarea' || tag === 'select'
+}
+
+// A shared lock keeps every voucher/modal open until an explicit in-modal
+// action button is pressed. It also blocks browser back navigation so a
+// stray Backspace / Alt+Left / mobile back gesture cannot discard a voucher.
+let modalLockDepth = 0
+let releaseModalLock: (() => void) | null = null
+
+const acquireModalLock = () => {
+  modalLockDepth += 1
+  if (modalLockDepth === 1) {
+    const previousOverflow = document.body.style.overflow
+    const lockUrl = window.location.href
+    const onKeyDown = (event: KeyboardEvent) => {
+      const key = event.key
+      if (key === 'Escape' || key === 'Esc' || key === 'BrowserBack') {
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        return
+      }
+      if (event.altKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        return
+      }
+      if (key === 'Backspace' && !isEditableTarget(event.target)) {
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+      }
+    }
+    const onPopState = () => {
+      if (modalLockDepth > 0) window.history.pushState({ ozoneModalLock: true }, '', lockUrl)
+    }
+    window.history.pushState({ ozoneModalLock: true }, '', lockUrl)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('popstate', onPopState)
+    document.body.style.overflow = 'hidden'
+    releaseModalLock = () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('popstate', onPopState)
+      document.body.style.overflow = previousOverflow
+      if ((window.history.state as any)?.ozoneModalLock) window.history.back()
+    }
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    modalLockDepth = Math.max(0, modalLockDepth - 1)
+    if (modalLockDepth === 0 && releaseModalLock) {
+      const release = releaseModalLock
+      releaseModalLock = null
+      release()
+    }
+  }
+}
+
 export function Button({
   children,
   variant = 'primary',
@@ -92,32 +156,39 @@ export function Toast({ type = 'success', message, onClose }: {
   )
 }
 
-export function Modal({ title, onClose, children, wide = false, lockExit = false }: {
+export function Modal({ title, onClose, children, wide = false }: {
   title: string
   onClose: () => void
   children: React.ReactNode
   wide?: boolean
+  /** Kept for backwards compatibility: every modal is now globally locked. */
   lockExit?: boolean
 }) {
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !lockExit) onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      document.body.style.overflow = previousOverflow
-    }
-  }, [onClose, lockExit])
+  useEffect(() => acquireModalLock(), [])
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-[#020617]/80 p-4 backdrop-blur-sm" onClick={lockExit ? undefined : onClose}>
-      <div className={`glass-panel max-h-[92vh] w-full overflow-auto rounded-2xl ${wide ? 'max-w-6xl' : 'max-w-3xl'}`} role="dialog" aria-modal="true" aria-label={title} onClick={(event) => event.stopPropagation()}>
+    <div
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-[#020617]/80 p-4 backdrop-blur-sm"
+      onMouseDown={(event) => event.stopPropagation()}
+      onClick={(event) => event.stopPropagation()}
+      onAuxClick={(event) => { event.preventDefault(); event.stopPropagation() }}
+      onContextMenu={(event) => { event.preventDefault(); event.stopPropagation() }}
+    >
+      <div
+        className={`glass-panel max-h-[92vh] w-full overflow-auto rounded-2xl ${wide ? 'max-w-6xl' : 'max-w-3xl'}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onMouseDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+        onContextMenu={(event) => event.stopPropagation()}
+      >
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-cyan-400/20 bg-slate-950/90 px-4 py-3">
           <h3 className="text-sm font-bold text-cyan-50">{title}</h3>
-          {!lockExit && <Button variant="ghost" onClick={onClose} aria-label="Close">✕</Button>}
+          <div className="flex items-center gap-2">
+            <span className="rounded border border-cyan-400/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-cyan-200">Locked</span>
+            <Button variant="secondary" onClick={onClose} aria-label="Close voucher">Close</Button>
+          </div>
         </div>
         <div className="p-4">{children}</div>
       </div>

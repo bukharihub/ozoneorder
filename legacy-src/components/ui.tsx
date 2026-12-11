@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import type {
   ButtonHTMLAttributes,
   InputHTMLAttributes,
@@ -146,15 +147,44 @@ export const Modal = ({
   children: ReactNode
   width?: string
 }) => {
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' || event.key === 'Esc' || event.key === 'BrowserBack') {
+        event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation(); return
+      }
+      if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation(); return
+      }
+      if (event.key === 'Backspace') {
+        const target = event.target as HTMLElement | null
+        const tag = (target?.tagName || '').toLowerCase()
+        const editable = Boolean((target as any)?.isContentEditable) || tag === 'input' || tag === 'textarea' || tag === 'select'
+        if (!editable) { event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation() }
+      }
+    }
+    const onPopState = () => window.history.pushState({ ozoneModalLock: true }, '', window.location.href)
+    window.history.pushState({ ozoneModalLock: true }, '', window.location.href)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('popstate', onPopState)
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('popstate', onPopState)
+      document.body.style.overflow = prev
+      if ((window.history.state as any)?.ozoneModalLock) window.history.back()
+    }
+  }, [open])
+
   if (!open) return null
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm no-print">
-      <div className={cn('w-full overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl', width)}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm no-print" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}>
+      <div className={cn('w-full overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl', width)} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <h3 className="text-base font-semibold text-white">{title}</h3>
-          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close">
-            ✕
-          </Button>
+          <Button variant="secondary" size="sm" onClick={onClose} aria-label="Close">Close</Button>
         </div>
         <div className="max-h-[75vh] overflow-y-auto px-5 py-5">{children}</div>
       </div>

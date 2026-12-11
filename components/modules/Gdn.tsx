@@ -2,9 +2,11 @@
 
 import React, { useEffect, useState } from 'react'
 import { Eye, Pencil, Printer, Trash2 } from 'lucide-react'
-import { callRpc, deleteRow, insertRow, listRows, nextVoucher, updateCascadeRow, updateRow } from '@/lib/api'
+import { callRpc, deleteRowTracked, insertRowTracked, listRows, nextVoucher, updateCascadeRow, updateCascadeRowTracked, updateRowTracked } from '@/lib/api'
 import { errorMessage, quantity, todayIso } from '@/lib/format'
+import { adjustCachedProductStock, dispatchMapFromLineItems, dispatchRestoreMap } from '@/lib/inventory'
 import { invoiceFromGdn } from '@/lib/invoice'
+import { isOnline } from '@/lib/offline'
 import { invoiceForGdn, pendingSoRows, receiptsForInvoice, soProgress } from '@/lib/pipeline'
 import { useRows } from '@/lib/useRows'
 import type { Customer, LedgerRow, LineItem, Product } from '@/lib/types'
@@ -56,6 +58,38 @@ export function Gdn() {
   const selectableOrders = pendingSoRows(ledger.rows)
   const selectedOrder = ledger.rows.find((row) => row.voucher_type === 'SALES_ORDER' && row.voucher_no === soNo) || null
   const lines = selectedOrder?.line_items.filter((item) => Number(item.pending_ctns) > 0 || editing?.line_items.some((line) => line.product_id === item.product_id)) || []
+
+  const hasUnsavedEntry = () =>
+    Object.values(dispatch).some((value) => Number(value) > 0) ||
+    Object.values(header).some((value) => String(value).trim() !== '')
+
+  const requestClose = () => {
+    if (hasUnsavedEntry()) {
+      setCancelConfirm(true)
+      return
+    }
+    setCancelConfirm(false)
+    setShowForm(false)
+  }
+
+  const previewLines = lines.map((item) => {
+    const product = products.rows.find((candidate) => candidate.id === item.product_id)
+    const cartons = Number(dispatch[item.product_id] || 0)
+    const previouslyDispatched = Number(editing?.line_items.find((line) => line.product_id === item.product_id)?.delivered_ctns || 0)
+    const currentStock = Number(product?.current_stock_ctns || 0)
+    const available = currentStock + previouslyDispatched
+    const afterDispatch = available - cartons
+    const pcsPerCarton = Number(product?.pcs_per_carton || item.pcs_per_carton || 0)
+    const maxAllowed = Math.max(0, Math.min(Number(item.pending_ctns) + previouslyDispatched, available))
+    return { item, product, cartons, previouslyDispatched, currentStock, available, afterDispatch, pcsPerCarton, maxAllowed }
+  })
+  const dispatchTotals = previewLines.reduce(
+    (total, line) => ({
+      cartons: total.cartons + line.cartons,
+      pcs: total.pcs + line.cartons * line.pcsPerCarton,
+    }),
+    { cartons: 0, pcs: 0 },
+  )
 
   const openDispatch = (order: LedgerRow) => {
     if (!canCreate) { setError('Permission denied: create GDN'); return }
@@ -140,24 +174,46 @@ export function Gdn() {
       if (linkedInvoice && receiptsForInvoice(ledger.rows, linkedInvoice.voucher_no).length) {
         throw new Error('Locked: Bank Receipt already posted')
       }
+      const previousDispatch = dispatchMapFromLineItems(editing?.line_items)
+      const nextDispatch = dispatchMapFromLineItems(built)
       let saved: LedgerRow
+      let queued = false
       if (editing) {
-        saved = linkedInvoice
-          ? await updateCascadeRow<LedgerRow>(tables.ledger, editing.id, payload)
-          : await updateRow<LedgerRow>(tables.ledger, editing.id, payload)
+        const outcome = linkedInvoice
+          ? await updateCascadeRowTracked<LedgerRow>(tables.ledger, editing.id, payload)
+          : await updateRowTracked<LedgerRow>(tables.ledger, editing.id, payload)
+        saved = outcome.row
+        queued = outcome.queued
       } else {
-        saved = await insertRow<LedgerRow>(tables.ledger, { voucher_type: 'GDN_GATE_PASS', ...payload })
+        const outcome = await insertRowTracked<LedgerRow>(tables.ledger, { voucher_type: 'GDN_GATE_PASS', ...payload })
+        saved = outcome.row
+        queued = outcome.queued
+      }
+      // The database trigger owns the authoritative deduction. When the write
+      // is queued offline, patch the local product cache with the same delta so
+      // the FG Stock Sheet updates immediately without double-deducting later.
+      if (queued) {
+        await adjustCachedProductStock(tables.products, dispatchRestoreMap(previousDispatch, nextDispatch))
       }
       if (linkedInvoice) {
         const customer = customers.rows.find((item) => item.id === selectedOrder.customer_id) || null
         await updateCascadeRow<LedgerRow>(tables.ledger, linkedInvoice.id, invoiceFromGdn(saved, customer))
       }
-      await callRpc('sync_sales_order', {
-        p_company_code: session.company.company_code,
-        p_so_no: selectedOrder.voucher_no,
-      })
+      if (isOnline()) {
+        try {
+          await callRpc('sync_sales_order', {
+            p_company_code: session.company.company_code,
+            p_so_no: selectedOrder.voucher_no,
+          })
+        } catch {
+          // The ledger trigger also syncs the sales order; a transient RPC
+          // failure must not discard an otherwise posted GDN.
+        }
+      }
       setCompleted(saved)
-      setNotice(editing ? 'GDN updated, stock adjusted and invoice synced' : 'GDN created and stock deducted')
+      setNotice(queued
+        ? (editing ? 'GDN updated offline; stock adjusted locally and queued for sync' : 'GDN saved offline; stock deducted locally and queued for sync')
+        : (editing ? 'GDN updated, stock adjusted and invoice synced' : 'GDN created and stock deducted'))
       setShowForm(false)
       setCancelConfirm(false)
       bump()
@@ -177,8 +233,17 @@ export function Gdn() {
     if (invoiceForGdn(ledger.rows, row.voucher_no)) { setError('Locked: Sales Tax Invoice already generated'); return }
     if (!window.confirm(`Delete GDN ${row.voucher_no}? Stock will be restored.`)) return
     try {
-      await deleteRow(tables.ledger, row.id)
-      await callRpc('sync_sales_order', { p_company_code: session.company.company_code, p_so_no: row.linked_so_no })
+      const outcome = await deleteRowTracked(tables.ledger, row.id)
+      if (outcome.queued) {
+        await adjustCachedProductStock(tables.products, dispatchMapFromLineItems(row.line_items))
+      }
+      if (isOnline()) {
+        try {
+          await callRpc('sync_sales_order', { p_company_code: session.company.company_code, p_so_no: row.linked_so_no })
+        } catch {
+          // The ledger trigger restores the sales order state on sync.
+        }
+      }
       if (completed?.id === row.id) setCompleted(null)
       if (viewing?.id === row.id) setViewing(null)
       bump(); gdns.reload(); orders.reload(); products.reload(); void ledger.reload()
@@ -256,7 +321,7 @@ export function Gdn() {
       </Card>
 
       {showForm && (
-        <Modal title={editing ? `Edit ${editing.voucher_no}` : `Dispatch against ${selectedOrder?.voucher_no || 'Sales Order'}`} onClose={() => setShowForm(false)} wide lockExit>
+        <Modal title={editing ? `Edit ${editing.voucher_no}` : `Dispatch against ${selectedOrder?.voucher_no || 'Sales Order'}`} onClose={requestClose} wide lockExit>
           <div className="space-y-4">
             {error && <Notice type="error">{error}</Notice>}
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -277,33 +342,43 @@ export function Gdn() {
                 <p className="col-span-2"><strong>Address:</strong> {selectedOrder.ship_to_address}</p>
               </div>
             )}
+            <Notice type="info">Live stock preview: each dispatch entry instantly updates the &ldquo;After Dispatch&rdquo; balance. Posting deducts FG stock atomically for this company, and the FG Stock Sheet updates immediately.</Notice>
             <div className="app-scroll overflow-x-auto">
-              <table className="w-full min-w-[760px] text-left text-xs">
-                <thead className="table-head"><tr><th className="px-2 py-2">Product</th><th className="px-2 py-2 text-right">Ordered</th><th className="px-2 py-2 text-right">Delivered</th><th className="px-2 py-2 text-right">Remaining</th><th className="px-2 py-2 text-right">FG Stock</th><th className="px-2 py-2 text-right">After Dispatch</th><th className="px-2 py-2 text-right">Dispatch cartons</th><th className="px-2 py-2 text-right">Pcs</th></tr></thead>
+              <table className="w-full min-w-[820px] text-left text-xs">
+                <thead className="table-head"><tr><th className="px-2 py-2">Product</th><th className="px-2 py-2 text-right">Ordered</th><th className="px-2 py-2 text-right">Delivered</th><th className="px-2 py-2 text-right">Pending</th><th className="px-2 py-2 text-right">Available FG</th><th className="px-2 py-2 text-right">After Dispatch</th><th className="px-2 py-2 text-right">Dispatch Ctns</th><th className="px-2 py-2 text-right">Dispatch Pcs</th></tr></thead>
                 <tbody className="divide-y divide-slate-100">
-                  {lines.map((item) => {
-                    const product = products.rows.find((candidate) => candidate.id === item.product_id)
-                    const cartons = Number(dispatch[item.product_id] || 0)
+                  {previewLines.map((line) => {
+                    const { item, product, cartons, previouslyDispatched, available, afterDispatch, pcsPerCarton, maxAllowed } = line
                     const alreadyDelivered = Math.max(Number(item.ordered_ctns) - Number(item.pending_ctns), 0)
-                    const currentStock = Number(product?.current_stock_ctns || 0)
-                    const afterDispatch = currentStock - cartons
                     return (
                       <tr key={item.product_id}>
                         <td className="px-2 py-2 font-medium">{item.product_name}</td>
                         <td className="px-2 py-2 text-right">{quantity(item.ordered_ctns)}</td>
                         <td className="px-2 py-2 text-right">{quantity(alreadyDelivered)}</td>
                         <td className="px-2 py-2 text-right font-bold text-blue-700">{quantity(item.pending_ctns)}</td>
-                        <td className="px-2 py-2 text-right">{product ? quantity(product.current_stock_ctns) : '—'}</td>
+                        <td className="px-2 py-2 text-right">{product ? quantity(available) : '—'}{previouslyDispatched > 0 && <span className="block text-[10px] text-slate-400">incl. {quantity(previouslyDispatched)} on this GDN</span>}</td>
                         <td className={`px-2 py-2 text-right font-mono ${afterDispatch < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{quantity(afterDispatch)}</td>
                         <td className="px-2 py-2 text-right">
-                          <input className="field-input w-24 text-right" type="number" min="0" max={Number(item.pending_ctns)} value={dispatch[item.product_id] ?? 0} onChange={(event) => setDispatch((current) => ({ ...current, [item.product_id]: Number(event.target.value) }))} />
+                          <input className="field-input w-24 text-right" type="number" min="0" max={maxAllowed} value={dispatch[item.product_id] ?? 0} onChange={(event) => {
+                            const raw = Number(event.target.value)
+                            setDispatch((current) => ({ ...current, [item.product_id]: Math.max(0, Math.min(raw, maxAllowed)) }))
+                          }} />
                         </td>
-                        <td className="px-2 py-2 text-right">{quantity(cartons * Number(product?.pcs_per_carton || 0))}</td>
+                        <td className="px-2 py-2 text-right">{quantity(cartons * pcsPerCarton)}</td>
                       </tr>
                     )
                   })}
-                  {!lines.length && <tr><td colSpan={8} className="px-2 py-6 text-center text-slate-500">No pending sales orders available.</td></tr>}
+                  {!previewLines.length && <tr><td colSpan={8} className="px-2 py-6 text-center text-slate-500">No pending sales orders available.</td></tr>}
                 </tbody>
+                {previewLines.length > 0 && (
+                  <tfoot>
+                    <tr className="border-t border-slate-200 bg-slate-50 font-bold text-slate-700">
+                      <td className="px-2 py-2" colSpan={6}>Dispatch total</td>
+                      <td className="px-2 py-2 text-right">{quantity(dispatchTotals.cartons)}</td>
+                      <td className="px-2 py-2 text-right">{quantity(dispatchTotals.pcs)}</td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -315,14 +390,7 @@ export function Gdn() {
               <Field label="Remarks #2"><input className="field-input" value={header.remarks_2} onChange={(event) => setHeader({ ...header, remarks_2: event.target.value })} /></Field>
             </div>
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => {
-                const hasData = Object.values(dispatch).some((v) => v > 0) || Object.values(header).some((v) => v.trim() !== '')
-                if (hasData) {
-                  setCancelConfirm(true)
-                } else {
-                  setShowForm(false)
-                }
-              }}>Cancel</Button>
+              <Button variant="secondary" onClick={requestClose}>Cancel</Button>
               <Button onClick={() => void save()}>{editing ? 'Update GDN' : 'Post GDN & Gate Pass'}</Button>
             </div>
             {cancelConfirm && (

@@ -33,12 +33,33 @@ export const piecesPerCarton = (product: Product): number => {
 
 export const bagsPerCarton = (product: Product): number => Number(product?.bags_per_carton || 0)
 
+/** Round a carton quantity to the 3-decimal precision stored by the ERP tables. */
+export const roundStock = (value: number): number => {
+  const number = Number(value || 0)
+  if (!Number.isFinite(number)) return 0
+  return Math.round(number * 1000) / 1000
+}
+
 /** Convert a carton quantity into the selected display unit. */
 export const toStockUnit = (product: Product, cartons: number, unit: StockUnit): number => {
   const value = Number(cartons || 0)
   if (unit === 'piece') return value * piecesPerCarton(product)
   if (unit === 'bag') return value * bagsPerCarton(product)
   return value
+}
+
+/** Convert a quantity entered in the selected unit back into cartons. */
+export const fromStockUnit = (product: Product, value: number, unit: StockUnit): number => {
+  const number = Number(value || 0)
+  if (unit === 'piece') {
+    const factor = piecesPerCarton(product)
+    return factor > 0 ? roundStock(number / factor) : 0
+  }
+  if (unit === 'bag') {
+    const factor = bagsPerCarton(product)
+    return factor > 0 ? roundStock(number / factor) : 0
+  }
+  return roundStock(number)
 }
 
 export const lowStockCartons = 100

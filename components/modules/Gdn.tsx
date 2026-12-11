@@ -1,10 +1,17 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
-import { Eye, Pencil, Printer, Trash2 } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { Download, Eye, Pencil, Printer, Trash2 } from 'lucide-react'
 import { callRpc, deleteRowTracked, insertRowTracked, listRows, nextVoucher, updateCascadeRow, updateCascadeRowTracked, updateRowTracked } from '@/lib/api'
+import { downloadCsv } from '@/lib/csv'
 import { errorMessage, quantity, todayIso } from '@/lib/format'
-import { adjustCachedProductStock, dispatchMapFromLineItems, dispatchRestoreMap } from '@/lib/inventory'
+import {
+  adjustCachedProductStock,
+  closingMapFromProducts,
+  dispatchMapFromLineItems,
+  dispatchRestoreMap,
+  issuedMapFromLedger,
+} from '@/lib/inventory'
 import { invoiceFromGdn } from '@/lib/invoice'
 import { isOnline } from '@/lib/offline'
 import { invoiceForGdn, pendingSoRows, receiptsForInvoice, soProgress } from '@/lib/pipeline'
@@ -35,6 +42,13 @@ export function Gdn() {
   const [viewing, setViewing] = useState<LedgerRow | null>(null)
   const [completed, setCompleted] = useState<LedgerRow | null>(null)
   const [cancelConfirm, setCancelConfirm] = useState(false)
+
+  // Live Closing Balance from the FG Stock Sheet formula:
+  // Opening + Production/Inward − Issued/Dispatched (all posted GDNs).
+  const liveClosing = useMemo(
+    () => closingMapFromProducts(products.rows, issuedMapFromLedger(ledger.rows)),
+    [products.rows, ledger.rows],
+  )
 
   useEffect(() => {
     const seedSo = pipelineSeed?.soNo
@@ -76,7 +90,7 @@ export function Gdn() {
     const product = products.rows.find((candidate) => candidate.id === item.product_id)
     const cartons = Number(dispatch[item.product_id] || 0)
     const previouslyDispatched = Number(editing?.line_items.find((line) => line.product_id === item.product_id)?.delivered_ctns || 0)
-    const currentStock = Number(product?.current_stock_ctns || 0)
+    const currentStock = Number(liveClosing[item.product_id] ?? product?.current_stock_ctns ?? 0)
     const available = currentStock + previouslyDispatched
     const afterDispatch = available - cartons
     const pcsPerCarton = Number(product?.pcs_per_carton || item.pcs_per_carton || 0)
@@ -135,7 +149,7 @@ export function Gdn() {
         if (cartons <= 0) continue
         const product = products.rows.find((candidate) => candidate.id === item.product_id)
         const previouslyDispatched = Number(editing?.line_items.find((line) => line.product_id === item.product_id)?.delivered_ctns || 0)
-        const available = Number(product?.current_stock_ctns || 0) + previouslyDispatched
+        const available = Number(liveClosing[item.product_id] ?? product?.current_stock_ctns ?? 0) + previouslyDispatched
         if (cartons > Number(item.pending_ctns) + previouslyDispatched) throw new Error(`Dispatch exceeds pending quantity for ${item.product_name}`)
         if (cartons > available) throw new Error(`Insufficient FG stock for ${item.product_name}. Available: ${quantity(available)} cartons`)
         const pcsPerCarton = Number(product?.pcs_per_carton || item.pcs_per_carton || 0)
@@ -250,12 +264,23 @@ export function Gdn() {
     } catch (caught) { setError(errorMessage(caught)) }
   }
 
+  const exportGdns = () => downloadCsv('gdn_gate_passes_export.csv', [
+    ['company_code', 'voucher_no', 'voucher_date', 'linked_so_no', 'customer_name', 'ship_to_name', 'total_cartons', 'total_pcs', 'vehicle_1', 'driver_1', 'outward_time', 'status'],
+    ...gdns.rows.map((row) => [
+      session.company.company_code, row.voucher_no, row.voucher_date, row.linked_so_no, row.customer_name,
+      row.ship_to_name, row.total_cartons, row.total_pcs, row.vehicle_1, row.driver_1, row.outward_time, row.status,
+    ]),
+  ])
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">GDN &amp; Gate Pass</h1>
           <p className="text-xs text-slate-500">Dispatch only against a pending or partial delivered sales order; FG stock is deducted automatically.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={exportGdns}><Download className="h-3.5 w-3.5" /> Export</Button>
         </div>
       </div>
       <PipelineBreadcrumb row={completed || viewing} ledger={ledger.rows} />
@@ -342,10 +367,10 @@ export function Gdn() {
                 <p className="col-span-2"><strong>Address:</strong> {selectedOrder.ship_to_address}</p>
               </div>
             )}
-            <Notice type="info">Live stock preview: each dispatch entry instantly updates the &ldquo;After Dispatch&rdquo; balance. Posting deducts FG stock atomically for this company, and the FG Stock Sheet updates immediately.</Notice>
+            <Notice type="info">Live stock preview: each row shows the true current Closing Balance from the Product / FG Stock sheet; entering a dispatch quantity instantly updates the &ldquo;After Dispatch&rdquo; balance. Posting deducts FG stock atomically for this company.</Notice>
             <div className="app-scroll overflow-x-auto">
               <table className="w-full min-w-[820px] text-left text-xs">
-                <thead className="table-head"><tr><th className="px-2 py-2">Product</th><th className="px-2 py-2 text-right">Ordered</th><th className="px-2 py-2 text-right">Delivered</th><th className="px-2 py-2 text-right">Pending</th><th className="px-2 py-2 text-right">Available FG</th><th className="px-2 py-2 text-right">After Dispatch</th><th className="px-2 py-2 text-right">Dispatch Ctns</th><th className="px-2 py-2 text-right">Dispatch Pcs</th></tr></thead>
+                <thead className="table-head"><tr><th className="px-2 py-2">Product</th><th className="px-2 py-2 text-right">Ordered</th><th className="px-2 py-2 text-right">Delivered</th><th className="px-2 py-2 text-right">Pending</th><th className="px-2 py-2 text-right">Live Closing</th><th className="px-2 py-2 text-right">After Dispatch</th><th className="px-2 py-2 text-right">Dispatch Ctns</th><th className="px-2 py-2 text-right">Dispatch Pcs</th></tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {previewLines.map((line) => {
                     const { item, product, cartons, previouslyDispatched, available, afterDispatch, pcsPerCarton, maxAllowed } = line

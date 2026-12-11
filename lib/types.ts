@@ -77,6 +77,8 @@ export interface Product {
   bags_per_carton: number
   pcs_per_carton: number
   opening_stock_ctns: number
+  /** Explicit production / inward receipts for the period (never derived from closing). */
+  production_inward_ctns?: number
   current_stock_ctns: number
   current_stock_pcs: number
   per_diaper_rate: number

@@ -3,30 +3,34 @@ export const BUSINESS_MODES = [
     code: 'DIAPER_MANUFACTURING',
     label: 'Diaper & Hygiene Manufacturing',
     templateName: 'diaper_fg_template.csv',
-    sample: ['NB', 'UNREGISTERED', 'OZONE SO FIT-NB 50*8', '9619.0090', 50, 8, 250, 11.65, 0],
+    sample: ['NB', 'UNREGISTERED', 'OZONE SO FIT-NB 50*8', '9619.0090', 50, 8, 250, 0, 11.65, 0],
   },
   {
     code: 'WHOLESALE_DISTRIBUTION',
     label: 'FMCG / Wholesale & Distributor Trading',
     templateName: 'wholesale_fg_template.csv',
-    sample: ['M', 'UNREGISTERED', 'PREMIUM RICE 5KG', '1006.3000', 5, 10, 300, 95, 0],
+    sample: ['M', 'UNREGISTERED', 'PREMIUM RICE 5KG', '1006.3000', 5, 10, 300, 0, 95, 0],
   },
   {
     code: 'PVT_LTD_INDUSTRIAL',
     label: 'Private Limited Industrial / Factory Supply',
     templateName: 'industrial_fg_template.csv',
-    sample: ['L', 'REGISTERED', 'INDUSTRIAL BEARING 6204', '8482.1000', 1, 20, 180, 0, 1850],
+    sample: ['L', 'REGISTERED', 'INDUSTRIAL BEARING 6204', '8482.1000', 1, 20, 180, 0, 0, 1850],
   },
   {
     code: 'SOLE_PROPRIETOR_TRADING',
     label: 'Sole Proprietor Commercial Trading',
     templateName: 'trading_fg_template.csv',
-    sample: ['S', 'UNREGISTERED', 'A4 COPY PAPER 500 SHEETS', '4802.5500', 1, 10, 240, 420, 0],
+    sample: ['S', 'UNREGISTERED', 'A4 COPY PAPER 500 SHEETS', '4802.5500', 1, 10, 240, 0, 420, 0],
   },
 ] as const
 
 export type BusinessMode = (typeof BUSINESS_MODES)[number]['code']
 
+/**
+ * Product / FG Stock template columns. Opening and Production/Inward are both
+ * editable inputs; Closing is always derived as Opening + Inward − Issued.
+ */
 export const PRODUCT_TEMPLATE_COLUMNS = [
   'size_category',
   'product_type',
@@ -35,6 +39,24 @@ export const PRODUCT_TEMPLATE_COLUMNS = [
   'diapers_per_bag',
   'bags_per_carton',
   'opening_stock_ctns',
+  'production_inward_ctns',
+  'per_diaper_rate',
+  'per_carton_rate',
+]
+
+/** Export mirrors the FG Stock Sheet: Opening, Production/Inward, Issued and Closing. */
+export const PRODUCT_EXPORT_COLUMNS = [
+  'company_code',
+  'product_name',
+  'size_category',
+  'product_type',
+  'hs_code',
+  'diapers_per_bag',
+  'bags_per_carton',
+  'opening_stock_ctns',
+  'production_inward_ctns',
+  'issued_dispatched_ctns',
+  'closing_stock_ctns',
   'per_diaper_rate',
   'per_carton_rate',
 ]

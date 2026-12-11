@@ -1,10 +1,12 @@
 'use client'
 
 import React, { useEffect, useMemo, useState } from 'react'
-import { Eye, Pencil, Plus, Printer, Trash2 } from 'lucide-react'
+import { Download, Eye, Pencil, Plus, Printer, Trash2 } from 'lucide-react'
 import { callRpcRows, deleteRow, insertRow, listRows, nextVoucher, updateCascadeRow, updateRow } from '@/lib/api'
 import { calculateTotals, round2 } from '@/lib/calc'
+import { downloadCsv } from '@/lib/csv'
 import { errorMessage, money, quantity, todayIso } from '@/lib/format'
+import { closingMapFromProducts, issuedMapFromLedger } from '@/lib/inventory'
 import { bookerForCustomer, normalizeBookers, normalizeLinkedCustomerIds, type BookerInfo } from '@/lib/linkedCustomers'
 import { gdnsForSo, soProgress } from '@/lib/pipeline'
 import { useRows } from '@/lib/useRows'
@@ -77,6 +79,29 @@ export function Orders() {
     [products.rows, customer?.registration_status],
   )
 
+  // Live Closing Balance per product straight from the FG Stock Sheet formula.
+  const liveClosing = useMemo(
+    () => closingMapFromProducts(products.rows, issuedMapFromLedger(ledger.rows)),
+    [products.rows, ledger.rows],
+  )
+
+  // When editing an order, quantities already dispatched on its GDNs were
+  // deducted from Closing, so they are added back to show true availability.
+  const deliveredForEditing = useMemo(() => {
+    const map: Record<string, number> = {}
+    if (!editing) return map
+    for (const row of ledger.rows) {
+      if (row.voucher_type !== 'GDN_GATE_PASS' || row.linked_so_no !== editing.voucher_no) continue
+      for (const item of row.line_items || []) {
+        map[item.product_id] = (map[item.product_id] || 0) + Number(item.delivered_ctns || 0)
+      }
+    }
+    return map
+  }, [editing, ledger.rows])
+
+  const availableFor = (productId: string) =>
+    round2(Number(liveClosing[productId] ?? products.rows.find((item) => item.id === productId)?.current_stock_ctns ?? 0) + Number(deliveredForEditing[productId] || 0))
+
   if (!session || !tables) return null
 
   const editingHasGdn = Boolean(editing && gdnsForSo(ledger.rows, editing.voucher_no).length)
@@ -92,8 +117,9 @@ export function Orders() {
       pcs,
       rate,
       exclusive: customer?.registration_status === 'Unregister' ? round2(pcs * rate) : round2(line.cartons * rate),
+      available: availableFor(product.id),
     }
-  }).filter(Boolean) as Array<{ product: Product; cartons: number; pcs: number; rate: number; exclusive: number }>
+  }).filter(Boolean) as Array<{ product: Product; cartons: number; pcs: number; rate: number; exclusive: number; available: number }>
 
   const totals = calculateTotals(
     customer?.registration_status || 'Unregister',
@@ -172,7 +198,7 @@ export function Orders() {
       }
       for (const line of detailedLines) {
         const delivered = deliveredByProduct.get(line.product.id) || 0
-        const available = Number(line.product.current_stock_ctns) + delivered
+        const available = availableFor(line.product.id)
         if (line.cartons <= 0) throw new Error(`Cartons must be positive for ${line.product.product_name}`)
         if (line.cartons < delivered) {
           throw new Error(`Ordered cartons for ${line.product.product_name} cannot be below the ${quantity(delivered)} already dispatched`)
@@ -249,6 +275,14 @@ export function Orders() {
 
   const print = (row: LedgerRow) => { if (!canPrint) return; showPrint(<PrintSalesOrder company={session.company} row={row} hideRates={hideRates} />) }
 
+  const exportOrders = () => downloadCsv('sales_orders_export.csv', [
+    ['company_code', 'voucher_no', 'voucher_date', 'customer_name', 'booked_by_name', 'total_cartons', 'pending_cartons', 'total_pcs', 'net_invoice_total', 'status'],
+    ...orders.rows.map((row) => [
+      session.company.company_code, row.voucher_no, row.voucher_date, row.customer_name, row.booked_by_name || '',
+      row.total_cartons, soProgress(ledger.rows, row).pending, row.total_pcs, row.net_invoice_total, row.status,
+    ]),
+  ])
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -257,6 +291,7 @@ export function Orders() {
           <p className="text-xs text-slate-500">Stock-validated orders with live pending quantity tracking.</p>
         </div>
         <div className="flex gap-2">
+          <Button variant="secondary" onClick={exportOrders}><Download className="h-3.5 w-3.5" /> Export</Button>
           <Button variant="secondary" onClick={() => orders.reload()}>Refresh</Button>
           {canCreate && <Button onClick={openNew}><Plus className="h-3.5 w-3.5" /> New sales order</Button>}
         </div>
@@ -326,7 +361,7 @@ export function Orders() {
               <table className="w-full min-w-[760px] text-left text-xs">
                 <thead className="table-head">
                   <tr>
-                    <th className="px-2 py-2">Product</th><th className="px-2 py-2 text-right">Available</th>
+                    <th className="px-2 py-2">Product</th><th className="px-2 py-2 text-right">Live Closing</th>
                     <th className="px-2 py-2 text-right">Cartons</th><th className="px-2 py-2 text-right">Pcs</th>
                     {!hideRates && <><th className="px-2 py-2 text-right">Rate</th><th className="px-2 py-2 text-right">Exclusive</th></>}
                     <th className="px-2 py-2" />
@@ -343,7 +378,7 @@ export function Orders() {
                             {eligibleProducts.map((product) => <option key={product.id} value={product.id}>{product.product_name} ({product.size_category})</option>)}
                           </select>
                         </td>
-                        <td className="px-2 py-2 text-right">{detail ? quantity(detail.product.current_stock_ctns) : '—'}</td>
+                        <td className="px-2 py-2 text-right">{detail ? quantity(detail.available) : '—'}</td>
                         <td className="px-2 py-2 text-right">
                           <input className="field-input w-24 text-right" type="number" min="1" value={line.cartons} onChange={(event) => setLines((current) => current.map((item, i) => i === index ? { ...item, cartons: Number(event.target.value) } : item))} />
                         </td>

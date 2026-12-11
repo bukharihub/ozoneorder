@@ -95,6 +95,7 @@ const productRows = (text: string) => {
     diapers_per_bag: Number(row[index('diapers_per_bag')] || 0),
     bags_per_carton: Number(row[index('bags_per_carton')] || 0),
     opening_stock_ctns: Number(row[index('opening_stock_ctns')] || 0),
+    production_inward_ctns: Number(row[index('production_inward_ctns')] || 0),
     per_diaper_rate: Number(row[index('per_diaper_rate')] || 0),
     per_carton_rate: Number(row[index('per_carton_rate')] || 0),
   })).filter((row) => row.product_name && row.diapers_per_bag > 0 && row.bags_per_carton > 0)

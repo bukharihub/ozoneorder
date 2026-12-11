@@ -1,9 +1,10 @@
 'use client'
 
 import React, { useEffect, useState } from 'react'
-import { Eye, Pencil, Printer, Trash2 } from 'lucide-react'
+import { Download, Eye, Pencil, Printer, Trash2 } from 'lucide-react'
 import { deleteRow, insertRow, listRows, nextVoucher, updateRow } from '@/lib/api'
 import { amountInWords, calculateTotals } from '@/lib/calc'
+import { downloadCsv } from '@/lib/csv'
 import { errorMessage, money, quantity, todayIso } from '@/lib/format'
 import { balanceDue, deliverableGdnRows, paidAmount, receiptsForInvoice } from '@/lib/pipeline'
 import { useRows } from '@/lib/useRows'
@@ -178,12 +179,24 @@ export function Invoices() {
     } catch (caught) { setError(errorMessage(caught)) }
   }
 
+  const exportInvoices = () => downloadCsv('sales_tax_invoices_export.csv', [
+    ['company_code', 'voucher_no', 'voucher_date', 'customer_name', 'linked_gdn_no', 'net_invoice_total', 'received_amount', 'pending_balance', 'status'],
+    ...visibleInvoices.map((row) => [
+      session.company.company_code, row.voucher_no, row.voucher_date, row.customer_name, row.linked_gdn_no,
+      row.net_invoice_total, paidAmount(ledger.rows, row.voucher_no), balanceDue(ledger.rows, row),
+      balanceDue(ledger.rows, row) > 0 ? 'Pending / Partial Payment' : 'Normal / Cleared (Paid)',
+    ]),
+  ])
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Sales Tax Invoices</h1>
           <p className="text-xs text-slate-500">Section 23 invoices can only be generated from a delivered, unbilled GDN.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={exportInvoices}><Download className="h-3.5 w-3.5" /> Export</Button>
         </div>
       </div>
       <PipelineBreadcrumb row={completed || viewing} ledger={ledger.rows} />

@@ -51,9 +51,23 @@ export const sortCustomerQueue = (customers: Customer[], selectedIds: string[]) 
   })
 }
 
-export const remainingStock = (product: Product, queue: string[], carts: BatchCarts, queueIndex: number) => {
+/**
+ * Available cartons for one product. `stockBalances` is the live company-wide
+ * FG Closing Balance snapshot; when absent we fall back to the product's own
+ * cached Closing (already adjusted for offline GDN posts).
+ */
+export const availableStock = (product: Product, stockBalances?: Record<string, number> | null) =>
+  round3(Number(stockBalances?.[String(product.id)] ?? product.current_stock_ctns ?? 0))
+
+export const remainingStock = (
+  product: Product,
+  queue: string[],
+  carts: BatchCarts,
+  queueIndex: number,
+  stockBalances?: Record<string, number> | null,
+) => {
   const reserved = queue.slice(0, queueIndex).reduce((sum, customerId) => sum + batchQty(carts, customerId, product.id), 0)
-  return Math.max(0, round3(Number(product.current_stock_ctns || 0) - reserved))
+  return Math.max(0, round3(availableStock(product, stockBalances) - reserved))
 }
 
 export const clampCartons = (value: unknown, available: number) =>
@@ -121,6 +135,7 @@ export const validateBatchStock = (
   products: Product[],
   carts: BatchCarts,
   queueLimit = queue.length,
+  stockBalances?: Record<string, number> | null,
 ) => {
   const used: Record<string, number> = {}
   const limit = Math.min(queueLimit, queue.length)
@@ -137,7 +152,7 @@ export const validateBatchStock = (
       const cartons = batchQty(carts, customerId, product.id)
       if (!cartons) continue
       const nextUsed = round3((used[product.id] || 0) + cartons)
-      const stock = round3(Number(product.current_stock_ctns || 0))
+      const stock = availableStock(product, stockBalances)
       if (nextUsed > stock) {
         return `${customer.business_name}: ${product.product_name} exceeds available FG stock (${stock} Ctns).`
       }

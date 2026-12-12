@@ -24,7 +24,7 @@ interface DraftLine {
 }
 
 export function Orders() {
-  const { session, tables, version, bump, showPrint, pipelineSeed, clearPipelineSeed } = useApp()
+  const { session, tables, version, bump, showPrint, pipelineSeed, clearPipelineSeed, stockBalances, stockRefreshing, refreshStock } = useApp()
   const customers = useRows<Customer>(() => listRows(tables!.customers, { order: 'business_name' }), [tables?.customers, version])
   const products = useRows<Product>(() => listRows(tables!.products, { order: 'product_name' }), [tables?.products, version])
   const orders = useRows<LedgerRow>(() => listRows(tables!.ledger, { filters: { voucher_type: 'SALES_ORDER' }, order: 'created_at', ascending: false }), [tables?.ledger, version])
@@ -80,10 +80,22 @@ export function Orders() {
   )
 
   // Live Closing Balance per product straight from the FG Stock Sheet formula.
+  // `stockBalances` is the company-wide server-authoritative snapshot (it uses
+  // the SECURITY DEFINER fg_issued_ctns RPC), so Customer logins whose ledger
+  // RLS hides other customers' GDNs still see the exact same Closing Balance.
   const liveClosing = useMemo(
-    () => closingMapFromProducts(products.rows, issuedMapFromLedger(ledger.rows)),
-    [products.rows, ledger.rows],
+    () => ({
+      ...closingMapFromProducts(products.rows, issuedMapFromLedger(ledger.rows)),
+      ...stockBalances,
+    }),
+    [products.rows, ledger.rows, stockBalances],
   )
+
+  // Refresh the authoritative FG balances whenever the create/edit form opens.
+  useEffect(() => {
+    if (!showForm) return
+    void refreshStock({ force: true })
+  }, [showForm, refreshStock])
 
   // When editing an order, quantities already dispatched on its GDNs were
   // deducted from Closing, so they are added back to show true availability.
@@ -288,7 +300,7 @@ export function Orders() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Sales Orders</h1>
-          <p className="text-xs text-slate-500">Stock-validated orders with live pending quantity tracking.</p>
+          <p className="text-xs text-slate-500">Stock-validated orders with live pending quantity tracking.{stockRefreshing ? ' Refreshing live FG stock…' : ''}</p>
         </div>
         <div className="flex gap-2">
           <Button variant="secondary" onClick={exportOrders}><Download className="h-3.5 w-3.5" /> Export</Button>

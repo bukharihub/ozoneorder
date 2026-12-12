@@ -122,7 +122,7 @@ function ProductForm({ form, setForm, onClose, onSave, editing }: {
 }
 
 export function Products() {
-  const { session, tables, version, bump } = useApp()
+  const { session, tables, version, bump, refreshStock } = useApp()
   const products = useRows<Product>(() => listRows(tables!.products, { order: 'product_name' }), [tables?.products, version])
   const ledger = useRows<LedgerRow>(() => listRows(tables!.ledger, { order: 'created_at', ascending: false }), [tables?.ledger, version])
   const [editing, setEditing] = useState<Product | null>(null)
@@ -200,6 +200,7 @@ export function Products() {
       })
       bump()
       products.reload()
+      void refreshStock({ force: true, broadcast: true, persist: true })
     } catch (caught) {
       setError(stockErrorMessage(caught))
     }
@@ -211,6 +212,7 @@ export function Products() {
       await deleteRow(tables.products, product.id)
       bump()
       products.reload()
+      void refreshStock({ force: true, broadcast: true, persist: true })
     } catch (caught) {
       setError(errorMessage(caught))
     }
@@ -291,6 +293,7 @@ export function Products() {
       setNotice(`FG stock import complete — ${created} created, ${updated} updated. Closing recalculated from Opening + Production/Inward − Issued.`)
       bump()
       products.reload()
+      void refreshStock({ force: true, broadcast: true, persist: true })
     } catch (caught) {
       setError(stockErrorMessage(caught))
     }
@@ -346,6 +349,7 @@ export function Products() {
       setNotice(`${product.product_name}: Closing recalculated to ${displayStock(product, closing)} ${activeUnitMeta.short}`)
       bump()
       products.reload()
+      void refreshStock({ force: true, broadcast: true, persist: true })
     } catch (caught) {
       setDrafts((current) => { const next = { ...current }; delete next[product.id]; return next })
       setError(stockErrorMessage(caught))

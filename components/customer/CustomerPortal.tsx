@@ -39,7 +39,7 @@ const stageLabels = ['Order Placed', 'Preparing / Partial Dispatch', 'Dispatched
 const stageIcons = [ShoppingCart, Package, Truck, Check]
 
 export function CustomerPortal() {
-  const { session, tables, version, bump, logout, showPrint } = useApp()
+  const { session, tables, version, bump, logout, showPrint, stockBalances, stockRefreshing, refreshStock } = useApp()
   const customers = useRows<Customer>(() => listRows(tables!.customers), [tables?.customers, version])
   const products = useRows<Product>(() => listRows(tables!.products, { order: 'product_name' }), [tables?.products, version])
   const ledger = useRows<LedgerRow>(() => listRows(tables!.ledger, { order: 'created_at', ascending: false }), [tables?.ledger, version])
@@ -67,10 +67,13 @@ export function CustomerPortal() {
   useEffect(() => {
     const timer = window.setInterval(() => {
       void ledger.reload()
-      if (tab === 'place') void products.reload()
+      if (tab === 'place') {
+        void products.reload()
+        void refreshStock({ force: true })
+      }
     }, 15000)
     return () => window.clearInterval(timer)
-  }, [ledger.reload, products.reload, tab])
+  }, [ledger.reload, products.reload, refreshStock, tab])
 
   const linkedIdsKey = session?.user.linked_customer_ids?.join('|') || ''
   const linkedCustomerIds = useMemo(
@@ -162,9 +165,10 @@ export function CustomerPortal() {
     setNotice('')
     setDrawer(false)
     setOrderStep(2)
+    void refreshStock({ force: true })
   }
 
-  const remainingFor = (product: Product) => remainingStock(product, queue, carts, queueIndex)
+  const remainingFor = (product: Product) => remainingStock(product, queue, carts, queueIndex, stockBalances)
 
   const updateCartons = (productId: string, value: unknown) => {
     if (!activeCustomer) return
@@ -190,7 +194,7 @@ export function CustomerPortal() {
       setError(`Add at least one product for ${activeCustomer.business_name}`)
       return
     }
-    const stockError = validateBatchStock(queue, customersById, products.rows, carts, queueIndex + 1)
+    const stockError = validateBatchStock(queue, customersById, products.rows, carts, queueIndex + 1, stockBalances)
     if (stockError) {
       setError(stockError)
       return
@@ -232,7 +236,7 @@ export function CustomerPortal() {
       setError(`Add at least one product for ${emptyCustomer.customer.business_name}`)
       return
     }
-    const stockError = validateBatchStock(queue, customersById, products.rows, carts)
+    const stockError = validateBatchStock(queue, customersById, products.rows, carts, queue.length, stockBalances)
     if (stockError) {
       setError(stockError)
       return
@@ -289,6 +293,7 @@ export function CustomerPortal() {
       bump()
       void products.reload()
       void ledger.reload()
+      void refreshStock({ force: true })
     } catch (caught) {
       if (posted.length) setConfirmedOrders(posted)
       setError(errorMessage(caught))
@@ -428,7 +433,7 @@ export function CustomerPortal() {
               <>
                 <Card
                   title={`Customer ${queueIndex + 1} of ${queue.length}: ${activeCustomer.business_name} — [${activeCustomer.registration_status}]`}
-                  subtitle={`Showing ${registrationLabel(activeCustomer.registration_status)} products only · stock reserved across the batch`}
+                  subtitle={`Showing ${registrationLabel(activeCustomer.registration_status)} products only · stock reserved across the batch${stockRefreshing ? ' · syncing live FG stock…' : ''}`}
                   actions={statusBadge(activeCustomer.registration_status)}
                 >
                   <div className="relative mb-4">

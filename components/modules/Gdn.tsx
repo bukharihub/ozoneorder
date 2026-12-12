@@ -13,6 +13,7 @@ import {
   issuedMapFromLedger,
 } from '@/lib/inventory'
 import { invoiceFromGdn } from '@/lib/invoice'
+import { reconcileServerClosing } from '@/lib/liveStock'
 import { verifySupabaseOnline } from '@/lib/connectivity'
 import { invoiceForGdn, pendingSoRows, receiptsForInvoice, soProgress } from '@/lib/pipeline'
 import { useRows } from '@/lib/useRows'
@@ -25,7 +26,7 @@ import { PrintGdn } from '../print/Vouchers'
 import { Button, Card, Field, Modal, Notice } from '../Ui'
 
 export function Gdn() {
-  const { session, tables, version, bump, showPrint, pipelineSeed, clearPipelineSeed } = useApp()
+  const { session, tables, version, bump, showPrint, pipelineSeed, clearPipelineSeed, stockBalances, refreshStock } = useApp()
   const orders = useRows<LedgerRow>(() => listRows(tables!.ledger, { filters: { voucher_type: 'SALES_ORDER' }, order: 'created_at', ascending: false }), [tables?.ledger, version])
   const gdns = useRows<LedgerRow>(() => listRows(tables!.ledger, { filters: { voucher_type: 'GDN_GATE_PASS' }, order: 'created_at', ascending: false }), [tables?.ledger, version])
   const ledger = useRows<LedgerRow>(() => listRows(tables!.ledger, { order: 'created_at', ascending: false }), [tables?.ledger, version])
@@ -45,10 +46,21 @@ export function Gdn() {
 
   // Live Closing Balance from the FG Stock Sheet formula:
   // Opening + Production/Inward − Issued/Dispatched (all posted GDNs).
+  // `stockBalances` is the company-wide authoritative snapshot from the
+  // server-side issued aggregate, so this preview never drifts from the sheet.
   const liveClosing = useMemo(
-    () => closingMapFromProducts(products.rows, issuedMapFromLedger(ledger.rows)),
-    [products.rows, ledger.rows],
+    () => ({
+      ...closingMapFromProducts(products.rows, issuedMapFromLedger(ledger.rows)),
+      ...stockBalances,
+    }),
+    [products.rows, ledger.rows, stockBalances],
   )
+
+  // Refresh authoritative FG stock when the dispatch form opens.
+  useEffect(() => {
+    if (!showForm) return
+    void refreshStock({ force: true })
+  }, [showForm, refreshStock])
 
   useEffect(() => {
     const seedSo = pipelineSeed?.soNo
@@ -225,6 +237,12 @@ export function Gdn() {
           // failure must not discard an otherwise posted GDN.
         }
       }
+      // Push the freshly deducted Closing Balance into the global store, the
+      // offline cache and every other open tab/login immediately. The server
+      // reconcile guarantees the persisted product rows match the formula even
+      // for tenants whose ledger trigger is not attached.
+      await reconcileServerClosing(session.company.company_code)
+      await refreshStock({ force: true, broadcast: true, persist: true })
       setCompleted(saved)
       setNotice(queued
         ? (editing ? 'GDN updated offline; stock adjusted locally and queued for sync' : 'GDN saved offline; stock deducted locally and queued for sync')
@@ -261,6 +279,9 @@ export function Gdn() {
           // The ledger trigger restores the sales order state on sync.
         }
       }
+      // Restored stock must be visible everywhere immediately.
+      await reconcileServerClosing(session.company.company_code)
+      await refreshStock({ force: true, broadcast: true, persist: true })
       if (completed?.id === row.id) setCompleted(null)
       if (viewing?.id === row.id) setViewing(null)
       bump(); gdns.reload(); orders.reload(); products.reload(); void ledger.reload()

@@ -1,11 +1,15 @@
-﻿import { deleteRowDirect, insertRowDirect, updateCascadeRowDirect, updateRowDirect } from './api'
+import { deleteRowDirect, insertRowDirect, updateCascadeRowDirect, updateRowDirect } from './api'
+import {
+  hasNavigatorConnection,
+  reportSupabaseUnreachable,
+  verifySupabaseOnline,
+} from './connectivity'
 import {
   addConflict,
   getConflicts,
   getPendingCount,
   getQueue,
   getSessionCompanyCode,
-  isOnline,
   notifySyncChange,
   removeCachedRow,
   removeQueueItem,
@@ -25,7 +29,12 @@ export interface SyncState {
   lastError: string
 }
 
-const state: SyncState = { status: isOnline() ? 'online' : 'offline', pending: 0, lastSyncAt: null, lastError: '' }
+const state: SyncState = {
+  status: hasNavigatorConnection() ? 'online' : 'offline',
+  pending: 0,
+  lastSyncAt: null,
+  lastError: '',
+}
 const listeners = new Set<(s: SyncState) => void>()
 let syncing = false
 
@@ -35,19 +44,31 @@ export const subscribeSyncState = (fn: (s: SyncState) => void) => { listeners.ad
 
 const update = (patch: Partial<SyncState>) => { Object.assign(state, patch); emit() }
 
+const OFFLINE_MESSAGE = 'Offline — changes are saved locally and will sync automatically once active internet is confirmed.'
+const DROPPED_CONNECTION_MESSAGE = 'Connection lost while syncing. Pending changes stay saved locally and will retry in order.'
+
+const isNetworkMessage = (message: string) =>
+  /unable to connect|failed to fetch|fetch failed|network|load failed|offline|timeout|aborted/i.test(message)
+
 const conflictMessage =
   'Conflict Detected: This record was already updated by another user/location while you were offline. Your offline edit was not applied to prevent overwriting. Please contact your Administrator.'
 
+/**
+ * Status is driven by the verified Supabase ping, not `navigator.onLine`, so a
+ * dead Wi-Fi / captive portal correctly reads as Offline with queued items.
+ */
 export const refreshSyncState = async (): Promise<SyncState> => {
   const company = getSessionCompanyCode()
   const pending = company ? await getPendingCount(company) : 0
   const conflicts = company ? await getConflicts(company) : []
+  const online = await verifySupabaseOnline()
   let status: SyncStatus
-  if (syncing) status = 'syncing'
-  else if (!isOnline()) status = 'offline'
+  if (!online) status = 'offline'
+  else if (syncing) status = 'syncing'
   else if (conflicts.length > 0 && pending === 0) status = 'conflict'
   else status = 'online'
-  update({ pending, status })
+  const lastError = status === 'offline' ? OFFLINE_MESSAGE : status === 'conflict' ? state.lastError : ''
+  update({ pending, status, lastError })
   return { ...state }
 }
 
@@ -114,16 +135,36 @@ const applyDelete = async (item: QueueItem) => {
   await removeQueueItem(item.id)
 }
 
+/** True only when the device is online AND Supabase answers the health check. */
+const confirmedOnline = async (force = false): Promise<boolean> => {
+  if (!hasNavigatorConnection()) return false
+  return verifySupabaseOnline(force)
+}
+
 export const processQueue = async () => {
   const company = getSessionCompanyCode()
   if (!company || syncing) return
-  if (!isOnline()) { await refreshSyncState(); return }
+
+  // Strict connectivity gate: do not touch the network or the queue while the
+  // device is offline or the Supabase ping fails. Items stay pending untouched.
+  if (!(await confirmedOnline())) {
+    update({ status: 'offline', lastError: OFFLINE_MESSAGE })
+    await refreshSyncState()
+    return
+  }
+
   syncing = true
   update({ status: 'syncing', lastError: '' })
   let processedAny = false
   try {
     const queue = (await getQueue(company)).filter((item) => item.status === 'pending' || item.status === 'failed')
     for (const item of queue) {
+      // Re-verify before every item so a dropped connection pauses mid-queue
+      // without dropping or duplicating any remaining operations.
+      if (!(await confirmedOnline())) {
+        update({ status: 'offline', lastError: OFFLINE_MESSAGE })
+        break
+      }
       await updateQueueItem(item.id, { status: 'syncing', error: '' })
       try {
         if (item.operation === 'insert') await applyInsert(item)
@@ -132,9 +173,10 @@ export const processQueue = async () => {
         processedAny = true
       } catch (error: any) {
         const message = error instanceof Error ? error.message : String(error || 'Sync failed')
-        if (!isOnline() || /unable to connect|fetch|network|load failed|offline/i.test(message)) {
+        if (!hasNavigatorConnection() || isNetworkMessage(message)) {
+          reportSupabaseUnreachable()
           await updateQueueItem(item.id, { status: 'pending', error: message })
-          update({ lastError: 'Connection lost while syncing. Pending changes will retry automatically.' })
+          update({ status: 'offline', lastError: DROPPED_CONNECTION_MESSAGE })
           break
         }
         await addConflict({
@@ -165,17 +207,31 @@ export const processQueue = async () => {
 let started = false
 let timer: ReturnType<typeof setInterval> | null = null
 
+const resumeWhenOnline = async (force = false) => {
+  const online = await confirmedOnline(force)
+  if (online) await processQueue()
+  else await refreshSyncState()
+}
+
 export const startSyncEngine = () => {
   if (started || typeof window === 'undefined') return
   started = true
-  window.addEventListener('online', () => { update({ status: 'online' }); void processQueue() })
-  window.addEventListener('offline', () => update({ status: 'offline' }))
-  window.addEventListener('ozone-sync-change', () => { void refreshSyncState() })
-  void refreshSyncState().then(() => { if (isOnline()) void processQueue() })
-  timer = setInterval(() => {
-    if (isOnline()) void processQueue()
-    else void refreshSyncState()
-  }, 15000)
+
+  // Auto-resume: reconnect events force a fresh ping, then flush FIFO.
+  window.addEventListener('online', () => { void resumeWhenOnline(true).catch(() => undefined) })
+  window.addEventListener('offline', () => { update({ status: 'offline', lastError: OFFLINE_MESSAGE }); void refreshSyncState().catch(() => undefined) })
+  window.addEventListener('ozone-sync-change', () => { void refreshSyncState().catch(() => undefined) })
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void resumeWhenOnline(false).catch(() => undefined)
+  })
+
+  void refreshSyncState()
+    .then(() => resumeWhenOnline(true))
+    .catch(() => undefined)
+
+  // Heartbeat: detects dead/captive connections even when navigator.onLine
+  // stays true, then resumes automatically once the ping succeeds again.
+  timer = setInterval(() => { void resumeWhenOnline(false).catch(() => undefined) }, 12000)
 }
 
 export const stopSyncEngine = () => {

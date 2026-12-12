@@ -1,4 +1,4 @@
-﻿import { getSession, getSessionToken } from './session'
+import { getSession, getSessionToken } from './session'
 
 export type SyncStatus = 'online' | 'offline' | 'syncing' | 'conflict'
 

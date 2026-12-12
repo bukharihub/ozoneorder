@@ -1,8 +1,9 @@
 'use client'
 
 import React, { useEffect, useState } from 'react'
-import { Eye, Pencil, Plus, Printer, Trash2 } from 'lucide-react'
+import { Download, Eye, Pencil, Plus, Printer, Trash2 } from 'lucide-react'
 import { callRpcRows, deleteRow, insertRow, listRows, nextVoucher, updateRow } from '@/lib/api'
+import { downloadCsv } from '@/lib/csv'
 import { amountInWords } from '@/lib/calc'
 import { errorMessage, money, todayIso } from '@/lib/format'
 import { parseLinkedCustomerIds } from '@/lib/linkedCustomers'
@@ -167,6 +168,26 @@ export function Receipts() {
     } catch (caught) { setError(errorMessage(caught)) }
   }
 
+  const exportReceipts = () => downloadCsv('bank_receipts_export.csv', [
+    ['company_code', 'voucher_no', 'voucher_date', 'customer_name', 'bank_account_no', 'bank_branch_name', 'linked_invoice_no', 'bank_receipt_amount', 'invoice_balance', 'status', 'bank_reference'],
+    ...receipts.rows.map((row) => {
+      const invoice = ledger.rows.find((item) => item.voucher_type === 'SALES_TAX_INVOICE' && item.voucher_no === row.linked_gdn_no) || null
+      return [
+        session.company.company_code,
+        row.voucher_no,
+        row.voucher_date,
+        row.customer_name,
+        row.bank_account_no || customerById(row.customer_id)?.bank_account_no || '',
+        row.bank_branch_name || customerById(row.customer_id)?.bank_branch_name || '',
+        row.linked_gdn_no,
+        row.bank_receipt_amount,
+        balanceDue(ledger.rows, invoice),
+        invoiceStatus(ledger.rows, invoice),
+        row.bank_reference || '',
+      ]
+    }),
+  ])
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -174,7 +195,10 @@ export function Receipts() {
           <h1 className="text-xl font-bold text-slate-900">Bank Receipts</h1>
           <p className="text-xs text-slate-500">Payments posted against sales tax invoices.</p>
         </div>
-        {canCreate && <Button onClick={openNew}><Plus className="h-3.5 w-3.5" /> New receipt</Button>}
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={exportReceipts}><Download className="h-3.5 w-3.5" /> Export</Button>
+          {canCreate && <Button onClick={openNew}><Plus className="h-3.5 w-3.5" /> New receipt</Button>}
+        </div>
       </div>
       <PipelineBreadcrumb row={completed || viewing} ledger={ledger.rows} />
       {completed && !showForm && (

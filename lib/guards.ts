@@ -1,4 +1,4 @@
-﻿import type { LedgerRow, PermissionAction, PermissionMap, PermissionModule, Role, SessionCompany, SessionUser } from './types'
+import type { LedgerRow, PermissionAction, PermissionMap, PermissionModule, Role, SessionCompany, SessionUser } from './types'
 import { hasPermission } from './permissions'
 
 export const canBypassLock = (user: Pick<SessionUser, 'role' | 'bypass_entry_lock'> | null | undefined) =>

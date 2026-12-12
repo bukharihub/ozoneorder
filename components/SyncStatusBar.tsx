@@ -1,4 +1,4 @@
-﻿'use client'
+'use client'
 
 import React, { useEffect, useState } from 'react'
 import { AlertTriangle, CloudOff, RefreshCw, Wifi } from 'lucide-react'
@@ -50,7 +50,7 @@ export function SyncStatusBar() {
   const label = hasConflict
     ? `Sync Conflict (${conflictCount})`
     : offline
-      ? `Offline (Saved Locally${state.pending ? ` - ${state.pending} Pending` : ''})`
+      ? `Offline (Saved Locally - ${state.pending} Pending)`
       : syncing
         ? `Syncing...${state.pending ? ` (${state.pending})` : ''}`
         : `Online (Synced${state.pending ? ` - ${state.pending} Pending` : ''})`
@@ -73,7 +73,7 @@ export function SyncStatusBar() {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
               <span className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold ${tone}`}><Icon className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />{label}</span>
-              <Button variant="secondary" onClick={() => void processQueue()} disabled={syncing || !isOnline()}><RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} /> Sync now</Button>
+              <Button variant="secondary" onClick={() => void processQueue()} disabled={syncing || offline}><RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} /> Sync now</Button>
               {conflicts.length > 0 && session.user.role !== 'CUSTOMER' && (
                 <Button variant="secondary" onClick={() => { void clearConflicts(session.company.company_code).then(() => getConflicts(session.company.company_code).then(setConflicts)) }}>Clear conflict log</Button>
               )}

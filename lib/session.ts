@@ -1,4 +1,4 @@
-﻿import type { Session } from './types'
+import type { Session } from './types'
 
 const SESSION_KEY = 'ozone_session'
 const TOKEN_KEY = 'ozone_session_token'

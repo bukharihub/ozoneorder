@@ -17,6 +17,10 @@ try {
 
 export const isConfigured = Boolean(validUrl && key)
 
+/** Project endpoint + anon key, used by the connectivity health check. */
+export const supabaseUrl = url
+export const supabaseAnonKey = key
+
 const ensureConfigured = () => {
   if (!isConfigured) throw new Error(friendlyErrorMessage(new Error('Server configuration is incomplete')))
 }

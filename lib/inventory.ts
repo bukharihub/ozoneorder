@@ -47,23 +47,18 @@ export interface ProductStock {
 }
 
 /**
- * Stock ledger for one product. The inward quantity is the stored
- * production_inward_ctns value (never calculated from closing).
+ * Stock ledger for one product. Opening and Production/Inward are stored
+ * independently; neither is ever derived from the other or from Closing.
+ * Closing is always the strict formula: Opening + Inward − Issued.
  *
- * Legacy fallback: if the production_inward_ctns column has not been created
- * yet (migration 19 not run), the row still balances by deriving inward from
- * the stored closing balance so dispatch screens never show negative stock.
+ * If the production_inward_ctns column is missing (migration 19 not run yet),
+ * the FG Stock screen shows a warning and inward reads as 0 until the
+ * migration is applied.
  */
 export const productStock = (product: Product, issuedMap: DispatchMap): ProductStock => {
   const opening = roundStock(Number(product?.opening_stock_ctns || 0))
+  const inward = roundStock(Number(product?.production_inward_ctns || 0))
   const issued = roundStock(Number(issuedMap[String(product?.id || '')] || 0))
-  const hasInward = product?.production_inward_ctns !== undefined && product?.production_inward_ctns !== null
-  if (!hasInward) {
-    const storedClosing = roundStock(Number(product?.current_stock_ctns || 0))
-    const inward = roundStock(Math.max(storedClosing + issued - opening, 0))
-    return { opening, inward, issued, closing: fgClosing(opening, inward, issued) }
-  }
-  const inward = roundStock(Number(product.production_inward_ctns || 0))
   return { opening, inward, issued, closing: fgClosing(opening, inward, issued) }
 }
 

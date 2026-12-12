@@ -1,4 +1,4 @@
-﻿export type Role = 'SUPER_ADMIN' | 'COMPANY_ADMIN' | 'CUSTOMER' | 'STORE_FG' | 'ACCOUNTS'
+export type Role = 'SUPER_ADMIN' | 'COMPANY_ADMIN' | 'CUSTOMER' | 'STORE_FG' | 'ACCOUNTS'
 export type PermissionAction = 'view' | 'create' | 'edit' | 'delete' | 'print'
 export type PermissionModule = 'sales_order' | 'gdn_gate_pass' | 'sales_tax_invoice' | 'bank_receipt' | 'ledger_reports' | 'products_customers'
 export type PermissionMap = Partial<Record<PermissionModule, Partial<Record<PermissionAction, boolean>>>>

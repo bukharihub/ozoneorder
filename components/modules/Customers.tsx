@@ -136,8 +136,12 @@ export function Customers() {
   }
 
   const exportCsv = () => downloadCsv('customers_export.csv', [
-    ['cnic_ntn', 'strn', 'business_name', 'delivery_destination', 'registration_status', 'income_tax_status', 'tax_rate_236g', 'opening_balance', 'bank_account_no', 'bank_branch_name'],
-    ...customers.rows.map((row) => [row.cnic_ntn, row.strn, row.business_name, row.delivery_destination, row.registration_status, row.income_tax_status, row.tax_rate_236g, row.opening_balance, row.bank_account_no || '', row.bank_branch_name || '']),
+    ['company_code', 'cnic_ntn', 'strn', 'business_name', 'delivery_destination', 'registration_status', 'income_tax_status', 'tax_rate_236g', 'opening_balance', 'bank_account_no', 'bank_branch_name', 'booker_name'],
+    ...customers.rows.map((row) => [
+      session.company.company_code, row.cnic_ntn, row.strn, row.business_name, row.delivery_destination,
+      row.registration_status, row.income_tax_status, row.tax_rate_236g, row.opening_balance,
+      row.bank_account_no || '', row.bank_branch_name || '', bookerForCustomer(bookers, row.id)?.full_name || '',
+    ]),
   ])
 
   const importCsv = async (file: File) => {

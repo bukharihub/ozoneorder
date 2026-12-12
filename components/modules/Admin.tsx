@@ -1,4 +1,4 @@
-﻿'use client'
+'use client'
 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -103,17 +103,21 @@ const productRows = (text: string) => {
 const customerRows = (text: string) => {
   const [header, ...data] = parseCsv(text)
   const index = (name: string) => header.findIndex((value) => value.trim().toLowerCase() === name)
-  return data.map((row) => ({
-    cnic_ntn: row[index('cnic_ntn')] || '',
-    strn: row[index('strn')] || '',
-    business_name: row[index('business_name')],
-    delivery_destination: row[index('delivery_destination')] || '',
-    registration_status: row[index('registration_status')] === 'Register' ? 'Register' : 'Unregister',
-    income_tax_status: row[index('income_tax_status')] === 'Non Filer' ? 'Non Filer' : 'Filer',
-    opening_balance: Number(row[index('opening_balance')] || 0),
-    bank_account_no: row[index('bank_account_no')] || '',
-    bank_branch_name: row[index('bank_branch_name')] || '',
-  })).filter((row) => row.business_name)
+  return data.map((row) => {
+    const income_tax_status = row[index('income_tax_status')] === 'Non Filer' ? 'Non Filer' : 'Filer'
+    return {
+      cnic_ntn: row[index('cnic_ntn')] || '',
+      strn: row[index('strn')] || '',
+      business_name: row[index('business_name')],
+      delivery_destination: row[index('delivery_destination')] || '',
+      registration_status: row[index('registration_status')] === 'Register' ? 'Register' : 'Unregister',
+      income_tax_status,
+      tax_rate_236g: Number(row[index('tax_rate_236g')] || (income_tax_status === 'Filer' ? 0.001 : 0.02)),
+      opening_balance: Number(row[index('opening_balance')] || 0),
+      bank_account_no: row[index('bank_account_no')] || '',
+      bank_branch_name: row[index('bank_branch_name')] || '',
+    }
+  }).filter((row) => row.business_name)
 }
 
 function PermissionMatrix({ value, onChange }: { value: PermissionMap; onChange: (next: PermissionMap) => void }) {
@@ -731,7 +735,7 @@ export function Admin() {
             </div>
             <div className="grid gap-3 md:grid-cols-2">
               <Card title="Products CSV"><div className="flex gap-2"><Button variant="secondary" onClick={() => { const template = businessModeTemplate(companyForm.business_mode); downloadCsv(template.name, template.rows) }}><Download className="h-3.5 w-3.5" /> Template</Button><input ref={productFile} type="file" accept=".csv,text/csv" className="hidden" onChange={async (e) => { const file = e.target.files?.[0]; if (file) setProductCsv(await file.text()); e.target.value = '' }} /><Button variant="secondary" onClick={() => productFile.current?.click()}>Upload products_template.csv</Button></div><p className="mt-2 text-xs text-slate-500">{productCsv ? `${productRows(productCsv).length} product rows ready` : 'No file selected'}</p></Card>
-              <Card title="Customers CSV"><div className="flex gap-2"><Button variant="secondary" onClick={() => downloadCsv('customers_template.csv', [['cnic_ntn','strn','business_name','delivery_destination','registration_status','income_tax_status','opening_balance','bank_account_no','bank_branch_name'],['1310203665017','5478763-4','SAMPLE TRADERS','Karachi, Pakistan','Unregister','Filer',0,'PK00BANK0000000000','Main Branch']])}><Download className="h-3.5 w-3.5" /> Template</Button><input ref={customerFile} type="file" accept=".csv,text/csv" className="hidden" onChange={async (e) => { const file = e.target.files?.[0]; if (file) setCustomerCsv(await file.text()); e.target.value = '' }} /><Button variant="secondary" onClick={() => customerFile.current?.click()}>Upload customers_template.csv</Button></div><p className="mt-2 text-xs text-slate-500">{customerCsv ? `${customerRows(customerCsv).length} customer rows ready` : 'No file selected'}</p></Card>
+              <Card title="Customers CSV"><div className="flex gap-2"><Button variant="secondary" onClick={() => downloadCsv('customers_template.csv', [['cnic_ntn','strn','business_name','delivery_destination','registration_status','income_tax_status','tax_rate_236g','opening_balance','bank_account_no','bank_branch_name'],['1310203665017','5478763-4','SAMPLE TRADERS','Karachi, Pakistan','Unregister','Filer',0.001,0,'PK00BANK0000000000','Main Branch']])}><Download className="h-3.5 w-3.5" /> Template</Button><input ref={customerFile} type="file" accept=".csv,text/csv" className="hidden" onChange={async (e) => { const file = e.target.files?.[0]; if (file) setCustomerCsv(await file.text()); e.target.value = '' }} /><Button variant="secondary" onClick={() => customerFile.current?.click()}>Upload customers_template.csv</Button></div><p className="mt-2 text-xs text-slate-500">{customerCsv ? `${customerRows(customerCsv).length} customer rows ready` : 'No file selected'}</p></Card>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"><p className="font-bold">Build standalone client .exe</p><code className="mt-1 block rounded bg-white p-2 text-[11px]">npm run electron:build:company -- --company={companyForm.company_code || 'CODE'} --expiry={companyForm.license_expiry_date} --name="{companyForm.company_name || 'Company Name'}"</code></div>
             <div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setWizard(false)}>Cancel</Button><Button onClick={() => void buildCompany()}>Build company &amp; download exe config</Button></div>

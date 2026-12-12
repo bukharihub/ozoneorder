@@ -13,7 +13,7 @@ import {
   issuedMapFromLedger,
 } from '@/lib/inventory'
 import { invoiceFromGdn } from '@/lib/invoice'
-import { isOnline } from '@/lib/offline'
+import { verifySupabaseOnline } from '@/lib/connectivity'
 import { invoiceForGdn, pendingSoRows, receiptsForInvoice, soProgress } from '@/lib/pipeline'
 import { useRows } from '@/lib/useRows'
 import type { Customer, LedgerRow, LineItem, Product } from '@/lib/types'
@@ -203,9 +203,10 @@ export function Gdn() {
         saved = outcome.row
         queued = outcome.queued
       }
-      // The database trigger owns the authoritative deduction. When the write
-      // is queued offline, patch the local product cache with the same delta so
-      // the FG Stock Sheet updates immediately without double-deducting later.
+      // Online: the database trigger already deducted stock, so patching the
+      // cache here would double-count until the next reload. Only patch the
+      // cached products for a queued offline write — the same delta the trigger
+      // will apply once the GDN reaches Supabase.
       if (queued) {
         await adjustCachedProductStock(tables.products, dispatchRestoreMap(previousDispatch, nextDispatch))
       }
@@ -213,7 +214,7 @@ export function Gdn() {
         const customer = customers.rows.find((item) => item.id === selectedOrder.customer_id) || null
         await updateCascadeRow<LedgerRow>(tables.ledger, linkedInvoice.id, invoiceFromGdn(saved, customer))
       }
-      if (isOnline()) {
+      if (await verifySupabaseOnline()) {
         try {
           await callRpc('sync_sales_order', {
             p_company_code: session.company.company_code,
@@ -248,10 +249,12 @@ export function Gdn() {
     if (!window.confirm(`Delete GDN ${row.voucher_no}? Stock will be restored.`)) return
     try {
       const outcome = await deleteRowTracked(tables.ledger, row.id)
+      // Only restore the local cache when the delete was queued offline; an
+      // online delete is restored by the database trigger plus the reload below.
       if (outcome.queued) {
         await adjustCachedProductStock(tables.products, dispatchMapFromLineItems(row.line_items))
       }
-      if (isOnline()) {
+      if (await verifySupabaseOnline()) {
         try {
           await callRpc('sync_sales_order', { p_company_code: session.company.company_code, p_so_no: row.linked_so_no })
         } catch {

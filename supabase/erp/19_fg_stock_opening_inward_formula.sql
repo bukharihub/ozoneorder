@@ -258,12 +258,14 @@ begin
       execute format($sql$
         insert into public.%I (
           cnic_ntn, strn, business_name, delivery_destination, registration_status,
-          income_tax_status, tax_rate_236g, opening_balance
+          income_tax_status, tax_rate_236g, opening_balance, bank_account_no, bank_branch_name
         )
         select r.cnic_ntn, r.strn, r.business_name, r.delivery_destination, r.registration_status,
                r.income_tax_status,
-               case when r.income_tax_status = 'Filer' then 0.001 else 0.02 end,
-               coalesce(r.opening_balance, 0)
+               coalesce(r.tax_rate_236g, case when r.income_tax_status = 'Filer' then 0.001 else 0.02 end),
+               coalesce(r.opening_balance, 0),
+               nullif(btrim(coalesce(r.bank_account_no, '')), ''),
+               nullif(btrim(coalesce(r.bank_branch_name, '')), '')
           from jsonb_populate_record(null::public.%I, $1) r
       $sql$, v_customers, v_customers) using v_item;
       v_count := v_count + 1;

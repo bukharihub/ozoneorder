@@ -1,12 +1,16 @@
-﻿import type { BusinessMode } from './businessModes'
+import type { BusinessMode } from './businessModes'
 import { normalizeLinkedCustomerIds } from './linkedCustomers'
 import { hasPermission } from './permissions'
 import { supabase } from './supabase'
+import {
+  reportSupabaseReachable,
+  reportSupabaseUnreachable,
+  verifySupabaseOnline,
+} from './connectivity'
 import { clearSession, getSession, saveSession } from './session'
 import type { Session } from './types'
 import {
   enqueue,
-  isOnline,
   makeLocalId,
   readCache,
   removeCachedRow,
@@ -70,12 +74,21 @@ const applyLocalOptions = <T>(rows: T[], options: ListOptions): T[] => {
   return out
 }
 
+const OFFLINE_RPC_MESSAGE = 'Offline: active internet connection is required for this action. It will retry automatically once connectivity is confirmed.'
+
+/** Never fire an RPC while the device is offline or Supabase is unreachable. */
+const assertRemoteReachable = async () => {
+  if (!(await verifySupabaseOnline())) throw new Error(OFFLINE_RPC_MESSAGE)
+}
+
 export const callRpc = async <T = any>(name: string, args: Row = {}): Promise<T> => {
+  await assertRemoteReachable()
   const data = await unwrap<any>(supabase.rpc(name, args))
   return (Array.isArray(data) ? data[0] : data) as T
 }
 
 export const callRpcRows = async <T = any>(name: string, args: Row = {}): Promise<T[]> => {
+  await assertRemoteReachable()
   const data = await unwrap<any>(supabase.rpc(name, args))
   return (Array.isArray(data) ? data : []) as T[]
 }
@@ -101,11 +114,22 @@ const listRowsDirect = <T = Row>(table: string, options: ListOptions = {}): Prom
 export const listRows = async <T = Row>(table: string, options: ListOptions = {}): Promise<T[]> => {
   const code = currentCompanyCode()
   const cacheable = isCacheable(table)
+  // Never fire a remote read on a dead/captive connection; serve the offline
+  // cache instead so the whole app keeps working without network errors.
+  if (!(await verifySupabaseOnline())) {
+    if (cacheable) {
+      const cached = await readCache(code, table)
+      if (cached) return applyLocalOptions(cached as T[], options)
+    }
+    throw new Error('Offline: no cached data is available for this module yet. Reconnect to sync.')
+  }
   try {
     const rows = await listRowsDirect<T>(table, options)
+    reportSupabaseReachable()
     if (cacheable && !options.filters && !options.limit) await writeCache(code, table, rows as any[])
     return rows
   } catch (error) {
+    if (isNetworkFailure(error)) reportSupabaseUnreachable()
     if (cacheable) {
       const cached = await readCache(code, table)
       if (cached) return applyLocalOptions(cached as T[], options)
@@ -117,6 +141,11 @@ export const listRows = async <T = Row>(table: string, options: ListOptions = {}
 export const listAllRows = async <T = Row>(table: string, options: ListOptions = {}, pageSize = 1000): Promise<T[]> => {
   const rows: T[] = []
   let start = 0
+  if (!(await verifySupabaseOnline())) {
+    const cached = await readCache(currentCompanyCode(), table)
+    if (cached) return applyLocalOptions(cached as T[], options)
+    throw new Error('Offline: no cached data is available for this module yet. Reconnect to sync.')
+  }
   try {
     while (true) {
       let query: any = supabase.from(table).select(options.select || '*')
@@ -129,9 +158,11 @@ export const listAllRows = async <T = Row>(table: string, options: ListOptions =
       if (chunk.length < pageSize) break
       start += pageSize
     }
+    reportSupabaseReachable()
     if (isCacheable(table) && !options.filters) await writeCache(currentCompanyCode(), table, rows as any[])
     return rows
   } catch (error) {
+    if (isNetworkFailure(error)) reportSupabaseUnreachable()
     if (isCacheable(table)) {
       const cached = await readCache(currentCompanyCode(), table)
       if (cached) return applyLocalOptions(cached as T[], options)
@@ -260,15 +291,16 @@ export interface WriteOutcome<T> {
 
 export const insertRowTracked = async <T = Row>(table: string, row: Row): Promise<WriteOutcome<T>> => {
   const queue = async (): Promise<WriteOutcome<T>> => ({ row: await queueInsert<T>(table, row), queued: true })
-  if (!isOnline()) return queue()
+  if (!(await verifySupabaseOnline())) return queue()
   try {
     const saved = await insertRowDirect<T>(table, row)
+    reportSupabaseReachable()
     if (isCacheable(table) && saved && typeof saved === 'object') {
       await upsertCachedRow(currentCompanyCode(), table, saved)
     }
     return { row: saved, queued: false }
   } catch (error) {
-    if (isNetworkFailure(error)) return queue()
+    if (isNetworkFailure(error)) { reportSupabaseUnreachable(); return queue() }
     throw error
   }
 }
@@ -280,15 +312,16 @@ export const updateRow = async <T = Row>(table: string, id: string, patch: Row):
 
 export const updateRowTracked = async <T = Row>(table: string, id: string, patch: Row): Promise<WriteOutcome<T>> => {
   const queue = async (): Promise<WriteOutcome<T>> => ({ row: await queueUpdate<T>(table, id, patch), queued: true })
-  if (!isOnline()) return queue()
+  if (!(await verifySupabaseOnline())) return queue()
   try {
     const saved = await updateRowDirect<T>(table, id, patch)
+    reportSupabaseReachable()
     if (isCacheable(table) && saved && typeof saved === 'object') {
       await upsertCachedRow(currentCompanyCode(), table, saved)
     }
     return { row: saved, queued: false }
   } catch (error) {
-    if (isNetworkFailure(error)) return queue()
+    if (isNetworkFailure(error)) { reportSupabaseUnreachable(); return queue() }
     throw error
   }
 }
@@ -300,15 +333,16 @@ export const updateCascadeRow = async <T = Row>(table: string, id: string, patch
 
 export const updateCascadeRowTracked = async <T = Row>(table: string, id: string, patch: Row): Promise<WriteOutcome<T>> => {
   const queue = async (): Promise<WriteOutcome<T>> => ({ row: await queueUpdate<T>(table, id, patch), queued: true })
-  if (!isOnline()) return queue()
+  if (!(await verifySupabaseOnline())) return queue()
   try {
     const saved = await updateCascadeRowDirect<T>(table, id, patch)
+    reportSupabaseReachable()
     if (isCacheable(table) && saved && typeof saved === 'object') {
       await upsertCachedRow(currentCompanyCode(), table, saved)
     }
     return { row: saved, queued: false }
   } catch (error) {
-    if (isNetworkFailure(error)) return queue()
+    if (isNetworkFailure(error)) { reportSupabaseUnreachable(); return queue() }
     throw error
   }
 }
@@ -324,13 +358,14 @@ export const deleteRowTracked = async (table: string, id: string): Promise<{ que
     await enqueue({ companyCode: code, table, operation: 'delete', rowId: id })
     return { queued: true }
   }
-  if (!isOnline()) return runLocal()
+  if (!(await verifySupabaseOnline())) return runLocal()
   try {
     await deleteRowDirect(table, id)
+    reportSupabaseReachable()
     if (isCacheable(table)) await removeCachedRow(currentCompanyCode(), table, id)
     return { queued: false }
   } catch (error) {
-    if (isNetworkFailure(error)) return runLocal()
+    if (isNetworkFailure(error)) { reportSupabaseUnreachable(); return runLocal() }
     throw error
   }
 }
@@ -377,7 +412,7 @@ export const signOut = async () => {
 export const nextVoucher = async (prefix: string, digits = 4): Promise<string> => {
   const session = getSession()
   if (!session) throw new Error('Session expired')
-  if (!isOnline()) return tempVoucherNo(prefix)
+  if (!(await verifySupabaseOnline())) return tempVoucherNo(prefix)
   try {
     return await callRpc<string>('next_voucher_no', {
       p_company_code: session.company.company_code,
@@ -385,7 +420,7 @@ export const nextVoucher = async (prefix: string, digits = 4): Promise<string> =
       p_digits: digits,
     })
   } catch (error) {
-    if (isNetworkFailure(error)) return tempVoucherNo(prefix)
+    if (isNetworkFailure(error)) { reportSupabaseUnreachable(); return tempVoucherNo(prefix) }
     throw error
   }
 }

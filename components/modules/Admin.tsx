@@ -2,13 +2,14 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 
-import { ArrowLeftRight, Copy, Download, Pencil, Plus, RefreshCw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeftRight, Copy, Download, Package, Pencil, Plus, RefreshCw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
 import { callRpc, callRpcRows, factoryResetCompany, listRows, updateRow } from '@/lib/api'
 import { BUSINESS_MODES, businessModeLabel, businessModeTemplate, isBusinessMode, type BusinessMode } from '@/lib/businessModes'
 import { downloadCsv, downloadJson, parseCsv } from '@/lib/csv'
 import { errorMessage } from '@/lib/format'
 import { parseLinkedCustomerIds } from '@/lib/linkedCustomers'
 import { uploadCompanyLogo, validateLogoFile } from '@/lib/logo'
+import { exportMigrationPackage } from '@/lib/migrationExport'
 import { defaultPermissions, PERMISSION_MODULES } from '@/lib/permissions'
 import { useRows } from '@/lib/useRows'
 import type { Customer, PermissionMap, Role, SessionCompany, SessionUser } from '@/lib/types'
@@ -98,6 +99,7 @@ const productRows = (text: string) => {
     production_inward_ctns: Number(row[index('production_inward_ctns')] || 0),
     per_diaper_rate: Number(row[index('per_diaper_rate')] || 0),
     per_carton_rate: Number(row[index('per_carton_rate')] || 0),
+    per_bag_rate: Number(row[index('per_bag_rate')] || 0),
   })).filter((row) => row.product_name && row.diapers_per_bag > 0 && row.bags_per_carton > 0)
 }
 const customerRows = (text: string) => {
@@ -199,6 +201,8 @@ export function Admin() {
   const [demoResult, setDemoResult] = useState<any | null>(null)
   const [demoProgress, setDemoProgress] = useState<LiveProgressState | null>(null)
   const [resetProgress, setResetProgress] = useState<LiveProgressState | null>(null)
+  const [exportProgress, setExportProgress] = useState<LiveProgressState | null>(null)
+  const [exportBusy, setExportBusy] = useState(false)
   const [codeTarget, setCodeTarget] = useState<any | null>(null)
   const [codeForm, setCodeForm] = useState({ new_code: '', company_name: '', admin_password: '' })
   const [codeBusy, setCodeBusy] = useState(false)
@@ -527,7 +531,7 @@ export function Admin() {
       setDemoProgress({ percent: 100, message: 'Demo environment 100% updated in Supabase!' })
       const soNumbers = Array.isArray(result?.generated_so_numbers) ? result.generated_so_numbers.join(', ') : ''
       setDemoResult(result)
-      setNotice(`${targetCode} demo generated for ${businessModeLabel(demoBusinessMode)} · ${result.vouchers} vouchers · ${result.products} products · ${result.customers} customers · ${demoDays}-day trial${soNumbers ? ` · ${soNumbers}` : ''}`)
+      setNotice(`${targetCode} demo generated for ${businessModeLabel(demoBusinessMode)} - ${result.vouchers} vouchers - ${result.products} products - ${result.customers} customers - ${demoDays}-day trial${soNumbers ? ` - ${soNumbers}` : ''}`)
       await wait(1200)
       setDemoOpen(false)
       bump(); void companies.reload(); void users.reload(); void customers.reload()
@@ -536,6 +540,26 @@ export function Admin() {
       setDemoProgress(null)
       setError(errorMessage(caught))
     } finally { timers.forEach((timer) => window.clearTimeout(timer)); setDemoProgress(null); setBusy(false) }
+  }
+
+  const downloadMigration = async () => {
+    if (!isSuper) { setError('Only SUPER_ADMIN can export a migration package'); return }
+    setError(''); setNotice(''); setExportBusy(true)
+    setExportProgress({ percent: 5, message: 'Preparing full migration package...' })
+    try {
+      await exportMigrationPackage({
+        companyCode,
+        companyName: session.company.company_name,
+        onProgress: (p) => setExportProgress(p),
+      })
+      setNotice(`Migration package downloaded for ${companyCode}. Includes SQL schema+data dump, source, .env.example, and deployment guide.`)
+    } catch (caught) {
+      setExportProgress(null)
+      setError(errorMessage(caught))
+    } finally {
+      setExportBusy(false)
+      window.setTimeout(() => setExportProgress(null), 1200)
+    }
   }
 
   return (
@@ -635,6 +659,16 @@ export function Admin() {
               <p className="text-xs text-slate-500">PNG, JPG, SVG or WEBP up to 2MB.</p>
             </div>
           </div>
+        </Card>
+
+        <Card title="Migration & Backup" subtitle="Download the current company SQL schema+data dump with the full project source bundle">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button onClick={() => void downloadMigration()} disabled={exportBusy}>
+              <Package className="h-3.5 w-3.5" /> {exportBusy ? 'Preparing migration package...' : 'Export Migration Package'}
+            </Button>
+            <p className="text-xs text-slate-500">SUPER_ADMIN only · includes database dump, project source, .env.example, and deployment guide as a ZIP.</p>
+          </div>
+          {exportProgress && <div className="mt-3"><LiveProgress {...exportProgress} /></div>}
         </Card>
       </>}
 

@@ -9,6 +9,7 @@ import { errorMessage, money, quantity, todayIso } from '@/lib/format'
 import { closingMapFromProducts, issuedMapFromLedger } from '@/lib/inventory'
 import { bookerForCustomer, normalizeBookers, normalizeLinkedCustomerIds, type BookerInfo } from '@/lib/linkedCustomers'
 import { gdnsForSo, soProgress } from '@/lib/pipeline'
+import { salesOrderRate } from '@/lib/rates'
 import { useRows } from '@/lib/useRows'
 import type { Customer, LedgerRow, LineItem, Product } from '@/lib/types'
 import { lockReason, recordLocked } from '@/lib/guards'
@@ -121,7 +122,7 @@ export function Orders() {
   const detailedLines = lines.map((line) => {
     const product = products.rows.find((item) => item.id === line.product_id)
     if (!product) return null
-    const rate = customer?.registration_status === 'Unregister' ? Number(product.per_diaper_rate) : Number(product.per_carton_rate)
+    const rate = salesOrderRate(product, customer?.registration_status)
     const pcs = line.cartons * product.pcs_per_carton
     return {
       product,

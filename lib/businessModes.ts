@@ -3,25 +3,25 @@ export const BUSINESS_MODES = [
     code: 'DIAPER_MANUFACTURING',
     label: 'Diaper & Hygiene Manufacturing',
     templateName: 'diaper_fg_template.csv',
-    sample: ['NB', 'UNREGISTERED', 'OZONE SO FIT-NB 50*8', '9619.0090', 50, 8, 250, 0, 11.65, 0],
+    sample: ['NB', 'UNREGISTERED', 'OZONE SO FIT-NB 50*8', '9619.0090', 50, 8, 250, 0, 11.65, 4660, 582.5],
   },
   {
     code: 'WHOLESALE_DISTRIBUTION',
     label: 'FMCG / Wholesale & Distributor Trading',
     templateName: 'wholesale_fg_template.csv',
-    sample: ['M', 'UNREGISTERED', 'PREMIUM RICE 5KG', '1006.3000', 5, 10, 300, 0, 95, 0],
+    sample: ['M', 'UNREGISTERED', 'PREMIUM RICE 5KG', '1006.3000', 5, 10, 300, 0, 95, 4750, 475],
   },
   {
     code: 'PVT_LTD_INDUSTRIAL',
     label: 'Private Limited Industrial / Factory Supply',
     templateName: 'industrial_fg_template.csv',
-    sample: ['L', 'REGISTERED', 'INDUSTRIAL BEARING 6204', '8482.1000', 1, 20, 180, 0, 0, 1850],
+    sample: ['L', 'REGISTERED', 'INDUSTRIAL BEARING 6204', '8482.1000', 1, 20, 180, 0, 142.5, 2850, 142.5],
   },
   {
     code: 'SOLE_PROPRIETOR_TRADING',
     label: 'Sole Proprietor Commercial Trading',
     templateName: 'trading_fg_template.csv',
-    sample: ['S', 'UNREGISTERED', 'A4 COPY PAPER 500 SHEETS', '4802.5500', 1, 10, 240, 0, 420, 0],
+    sample: ['S', 'UNREGISTERED', 'A4 COPY PAPER 500 SHEETS', '4802.5500', 1, 10, 240, 0, 420, 4200, 420],
   },
 ] as const
 
@@ -42,6 +42,7 @@ export const PRODUCT_TEMPLATE_COLUMNS = [
   'production_inward_ctns',
   'per_diaper_rate',
   'per_carton_rate',
+  'per_bag_rate',
 ]
 
 /** Export mirrors the FG Stock Sheet: Opening, Production/Inward, Issued and Closing. */
@@ -59,6 +60,7 @@ export const PRODUCT_EXPORT_COLUMNS = [
   'closing_stock_ctns',
   'per_diaper_rate',
   'per_carton_rate',
+  'per_bag_rate',
 ]
 
 export const isBusinessMode = (value: unknown): value is BusinessMode =>

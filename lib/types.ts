@@ -83,6 +83,7 @@ export interface Product {
   current_stock_pcs: number
   per_diaper_rate: number
   per_carton_rate: number
+  per_bag_rate: number
   created_at: string
 }
 

@@ -13,6 +13,7 @@ import {
   PRODUCT_TEMPLATE_COLUMNS,
 } from '@/lib/businessModes'
 import { fgClosing, issuedMapFromLedger, productStock } from '@/lib/inventory'
+import { deriveProductRates } from '@/lib/rates'
 import {
   fromStockUnit,
   lowStockCartons,
@@ -39,6 +40,7 @@ const empty = {
   production_inward_ctns: 0,
   per_diaper_rate: 0,
   per_carton_rate: 0,
+  per_bag_rate: 0,
 }
 
 type ProductFormState = typeof empty
@@ -109,6 +111,9 @@ function ProductForm({ form, setForm, onClose, onSave, editing }: {
         <Field label="Per carton rate">
           <input className="field-input" type="number" step="0.01" value={form.per_carton_rate} onChange={(event) => set('per_carton_rate', Number(event.target.value))} />
         </Field>
+        <Field label="Per bag rate">
+          <input className="field-input" type="number" step="0.0001" value={form.per_bag_rate} onChange={(event) => set('per_bag_rate', Number(event.target.value))} />
+        </Field>
       </div>
       <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
         Closing Balance = Opening Balance + Production/Inward − Issued/Dispatched. Each field is stored independently and never auto-adjusts the other.
@@ -167,6 +172,7 @@ export function Products() {
       production_inward_ctns: Number(product.production_inward_ctns || 0),
       per_diaper_rate: Number(product.per_diaper_rate),
       per_carton_rate: Number(product.per_carton_rate),
+      per_bag_rate: Number(product.per_bag_rate || 0),
     })
     setShowForm(true)
   }
@@ -180,8 +186,10 @@ export function Products() {
     const issued = Number(issuedByProduct[editing?.id || ''] || 0)
     const closing = fgClosing(opening, inward, issued)
     const perCarton = Number(form.diapers_per_bag || 0) * Number(form.bags_per_carton || 0)
+    const rates = deriveProductRates(form as any)
     const payload: any = {
       ...form,
+      ...rates,
       opening_stock_ctns: opening,
       production_inward_ctns: inward,
       current_stock_ctns: closing,
@@ -235,6 +243,7 @@ export function Products() {
         roundStock(closing),
         product.per_diaper_rate,
         product.per_carton_rate,
+        product.per_bag_rate || 0,
       ]),
     ])
   }
@@ -265,7 +274,8 @@ export function Products() {
         production_inward_ctns: roundStock(num(row, ['production_inward_ctns', 'production_inward', 'inward_ctns', 'inward'])),
         per_diaper_rate: num(row, ['per_diaper_rate']),
         per_carton_rate: num(row, ['per_carton_rate']),
-      })).filter((record) => record.product_name && record.diapers_per_bag > 0 && record.bags_per_carton > 0)
+        per_bag_rate: num(row, ['per_bag_rate']),
+      })).map((record) => ({ ...record, ...deriveProductRates(record as any) })).filter((record) => record.product_name && record.diapers_per_bag > 0 && record.bags_per_carton > 0)
       if (!records.length) throw new Error('No valid product rows found')
       let created = 0
       let updated = 0
